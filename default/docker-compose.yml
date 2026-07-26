@@ -412,12 +412,26 @@ services:
     container_name: siem-source-tracker-nginx
     depends_on:
       - app
-    # Wait for the app entrypoint to seed the bootstrap config on first boot:
-    # depends_on only orders container STARTS, so nginx could read the shared
-    # volume before app.conf exists and come up with no server block. The wait
-    # is milliseconds in practice.
+    # Two things before exec'ing nginx:
+    #   1. Wait for the app entrypoint to seed the bootstrap config on first
+    #      boot: depends_on only orders container STARTS, so nginx could read
+    #      the shared volume before app.conf exists and come up with no server
+    #      block. The wait is milliseconds in practice.
+    #   2. Replace access.log/error.log with real files. The image ships them as
+    #      symlinks to /dev/stdout and /dev/stderr, and an EMPTY named volume is
+    #      seeded from the image path on first use — symlinks included — so
+    #      without this nginx logs to the container's stdout, the volume stays
+    #      empty, and /admin/logs tails a 0-byte file forever (it stat()s the
+    #      symlink, which resolves inside the app container too, so it reads as
+    #      "log is empty" rather than an error). `nocopy` below stops the
+    #      seeding for new volumes; the rm repairs volumes already seeded by an
+    #      earlier deploy. 0644 keeps them readable for the app container's
+    #      non-root user, same reasoning as the squid service above.
     command: >
-      sh -c 'while [ ! -f /etc/nginx/conf.d/app.conf ]; do sleep 0.3; done;
+      sh -c 'rm -f /var/log/nginx/access.log /var/log/nginx/error.log;
+      touch /var/log/nginx/access.log /var/log/nginx/error.log;
+      chmod 644 /var/log/nginx/access.log /var/log/nginx/error.log;
+      while [ ! -f /etc/nginx/conf.d/app.conf ]; do sleep 0.3; done;
       exec nginx -g "daemon off;"'
     ports:
       - "80:80"
@@ -439,9 +453,15 @@ services:
         read_only: true
         volume:
           nocopy: true
-      # Mounting /var/log/nginx hides the image's stdout/stderr symlinks, so
-      # access.log/error.log become real files persisted across recreation.
-      - nginx_logs:/var/log/nginx
+      # Real access.log/error.log files, persisted across recreation and shared
+      # read-only with the app container for /admin/logs. `nocopy` is what keeps
+      # the image's stdout/stderr symlinks out of the volume — see the command
+      # above; a plain mount would seed them and silently swallow every log line.
+      - type: volume
+        source: nginx_logs
+        target: /var/log/nginx
+        volume:
+          nocopy: true
     restart: unless-stopped
 
 volumes:

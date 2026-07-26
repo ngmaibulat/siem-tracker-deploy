@@ -209,7 +209,7 @@ Prod-конфигурация хранится в этом репозитори�
 |---|---|---|---|
 | `proxy_conf` | `/app/nginx` | `/etc/nginx/conf.d` (ro) | `app.conf` — конфиг, сгенерированный мастером настройки |
 | `proxy_certs` | `/app/tls` | `/etc/nginx/certs` (ro) | `cert.pem` + `key.pem` из шага «TLS» мастера |
-| `nginx_logs` | `/app/nginx-logs` (ro, `NGINX_LOG_DIR`) | `/var/log/nginx` | access.log / error.log как обычные файлы; приложение читает их в просмотрщике журналов `/admin/logs` (только ADMIN) |
+| `nginx_logs` | `/app/nginx-logs` (ro, `NGINX_LOG_DIR`) | `/var/log/nginx` (`nocopy`) | access.log / error.log как обычные файлы; приложение читает их в просмотрщике журналов `/admin/logs` (только ADMIN). **`nocopy` обязателен**: пустой named volume при первом использовании инициализируется содержимым каталога из образа, а nginx-образ держит там `access.log -> /dev/stdout` и `error.log -> /dev/stderr` — без `nocopy` эти симлинки попадают в том, nginx пишет в stdout контейнера, том остаётся пустым, и `/admin/logs` бесконечно показывает «журнал пуст». Команда сервиса `nginx` дополнительно пересоздаёт оба файла (`rm -f` + `touch` + `chmod 644`), чтобы вылечить тома, уже инициализированные прежними версиями стека |
 | `squid_logs` | `/app/squid-logs` (ro, `SQUID_LOG_DIR`) | squid: `/var/log/squid` | access.log / cache.log исходящего прокси; те же вкладки `/admin/logs`. HTTPS отображается строками `CONNECT host:443` (SSL-bump нет намеренно) |
 | `app_logs` | `/app/logs` | — | зарезервирован (приложение пишет в stdout) |
 

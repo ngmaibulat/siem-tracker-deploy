@@ -268,8 +268,18 @@ services:
     # depends_on only orders container STARTS, so nginx could read the shared
     # volume before app.conf exists and come up with no server block. The wait
     # is milliseconds in practice.
+    # Also replace access.log/error.log with real files: the image ships them as
+    # symlinks to /dev/stdout and /dev/stderr, and an EMPTY named volume is
+    # seeded from the image path on first use — symlinks included — so without
+    # this nginx logs to the container's stdout, the volume stays empty, and
+    # /admin/logs tails a 0-byte file forever. `nocopy` on the mount below stops
+    # the seeding for new volumes; the rm repairs already-seeded ones. 0644 keeps
+    # them readable for the app container's non-root user.
     command: >
-      sh -c 'while [ ! -f /etc/nginx/conf.d/app.conf ]; do sleep 0.3; done;
+      sh -c 'rm -f /var/log/nginx/access.log /var/log/nginx/error.log;
+      touch /var/log/nginx/access.log /var/log/nginx/error.log;
+      chmod 644 /var/log/nginx/access.log /var/log/nginx/error.log;
+      while [ ! -f /etc/nginx/conf.d/app.conf ]; do sleep 0.3; done;
       exec nginx -g "daemon off;"'
     ports:
       - "80:80"
@@ -291,9 +301,14 @@ services:
         read_only: true
         volume:
           nocopy: true
-      # Mounting /var/log/nginx hides the image's stdout/stderr symlinks, so
-      # access.log/error.log become real files persisted across recreation.
-      - nginx_logs:/var/log/nginx
+      # Real access.log/error.log files, shared read-only with the app container
+      # for /admin/logs. `nocopy` is what keeps the image's stdout/stderr
+      # symlinks out of the volume — see the command above.
+      - type: volume
+        source: nginx_logs
+        target: /var/log/nginx
+        volume:
+          nocopy: true
     restart: unless-stopped
 
 volumes:
