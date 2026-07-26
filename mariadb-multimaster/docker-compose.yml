@@ -47,7 +47,8 @@ services:
       REDIS_URL: redis://redis:6379
       # No SMTP_URL / MailHog here — configure a real SMTP server via the
       # wizard or /admin/smtp; mail config lives in the DB, never in this env.
-      APP_SECRET: ${APP_SECRET}
+      # No APP_SECRET either — the app generates one on first boot and keeps it
+      # in the connection registry (REGISTRY_DB_PATH below).
       # Public base URL (invite/reset links). Optional: unset/blank defers to
       # whatever the Initial Configuration Wizard's "app URL" step saved;
       # override in .env only to pin a stable value when serving on a real
@@ -59,7 +60,7 @@ services:
       # authenticates with; /api/scheduler/config answers 503 while unset.
       SCHEDULER_TOKEN: ${SCHEDULER_TOKEN:-}
       # Pin the SQLite connection registry (FR-31 — holds the plane connections
-      # AND the wizard-generated APP_SECRET) onto the app_data volume
+      # AND the app-generated APP_SECRET) onto the app_data volume
       # explicitly: the code default is cwd-relative, and losing this file
       # orphans everything encrypted with the lost secret. Also baked into the
       # image as ENV; kept here so the contract is visible in the compose file.
@@ -85,7 +86,7 @@ services:
       S3_BUCKET: siem-files
     volumes:
       # Connection registry (SQLite, FR-31 — holds the plane connections AND
-      # the wizard-generated APP_SECRET) + uploaded backups must survive
+      # the app-generated APP_SECRET) + uploaded backups must survive
       # container recreation: without these volumes every `pull` + `up -d`
       # image update wipes the registry and orphans everything encrypted with
       # the lost secret. Same contract as ../default.

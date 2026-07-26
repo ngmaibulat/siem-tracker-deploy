@@ -34,7 +34,9 @@
 #   # advisory-lock protected; opt out with AUTO_MIGRATE=off):
 #   docker compose up -d
 #
-# Required .env keys: APP_SECRET.
+# Required .env keys: NONE. The app generates its own APP_SECRET on first boot
+# and persists it in the connection registry on the app_data volume, so the
+# stack comes up with an empty .env.
 # Optional: APP_URL, TARGET_DATE (both are set via the Initial Configuration
 # Wizard at first boot and only need pinning here for restart-stable values —
 # see the app service's env block below), SNAPSHOT_TOKEN (enables the cron
@@ -309,7 +311,13 @@ services:
       # no fake mail catcher. Configure a real SMTP server via the Initial
       # Configuration Wizard or /admin/smtp; mail config lives in the DB
       # (SmtpServer rows), never in this env var.
-      APP_SECRET: ${APP_SECRET}
+      #
+      # No APP_SECRET either: the app generates a strong one on its first boot
+      # and keeps it in the connection registry (see REGISTRY_DB_PATH below),
+      # which is also where every password it encrypts lives — one file to back
+      # up, nothing to set here. Set the var only to pin the key outside that
+      # file (e.g. from a Docker secret); a placeholder value logs a startup
+      # security error.
       # Fallback forecast target date — only used when nothing is stored yet in
       # the DB (the wizard's own target-date step, or later /admin edits, take
       # over from there). Optional: leave unset to let the wizard drive it, or
@@ -326,7 +334,7 @@ services:
       # authenticates with; /api/scheduler/config answers 503 while unset.
       SCHEDULER_TOKEN: ${SCHEDULER_TOKEN:-}
       # Pin the SQLite connection registry (FR-31 — holds the plane connections
-      # AND the wizard-generated APP_SECRET) onto the app_data volume
+      # AND the app-generated APP_SECRET) onto the app_data volume
       # explicitly: the code default is cwd-relative, and losing this file
       # orphans everything encrypted with the lost secret. Also baked into the
       # image as ENV; kept here so the contract is visible in the compose file.
