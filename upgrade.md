@@ -32,3 +32,20 @@ docker compose ps
 # detects pending, unapplied migrations)
 docker compose logs -f
 ```
+
+## When the compose file itself changed
+
+Schema changes ride along with the image, but **environment changes do not** —
+pulling a newer image while keeping your own edited `docker-compose.yml` keeps
+your old environment with it. Pull this repo alongside the image and diff your
+compose against it after an upgrade.
+
+Currently relevant:
+
+- **`BODY_SIZE_LIMIT` (added with the enrichment engine, FR-59)** — the app's
+  own default is 512 KB, far below a GeoIP `.mmdb` upload (tens of MB), and a
+  body past the limit fails as a *malformed multipart upload* rather than a
+  clean 413. The compose files here now set 200 MB, matching nginx's
+  `client_max_body_size`. Without it `/enrichment/geoip` cannot accept a
+  database; nothing else in the app sends a body anywhere near the old default,
+  so an install that does not use enrichment is unaffected.

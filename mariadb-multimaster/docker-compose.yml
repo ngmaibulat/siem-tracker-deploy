@@ -77,13 +77,21 @@ services:
       NGINX_CONF_DIR: /app/nginx
       NGINX_UPSTREAM: app:3000
       NGINX_LOG_DIR: /app/nginx-logs
-      # S3-compatible object storage for uploaded rich-text images (optional —
-      # unset ⇒ image paste-upload disabled, editor still works). Matches the
-      # minio service below; the bucket is auto-created on first upload.
+      # S3-compatible object storage for uploaded binaries: rich-text images and
+      # the GeoIP .mmdb behind enrichment (FR-59). Optional — unset ⇒ image
+      # paste-upload disabled and GeoIP enrichment reports itself unavailable,
+      # everything else still works. Matches the minio service below; the
+      # bucket is auto-created on first upload.
       S3_ENDPOINT: http://minio:9000
       S3_ACCESS_KEY_ID: siem_minio
       S3_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-siem_minio_password}
       S3_BUCKET: siem-files
+      # FR-59: adapter-node caps a request body at 512 KB by default, which a
+      # GeoIP .mmdb (tens of MB) blows straight past — the upload fails as a
+      # malformed multipart body, not a clean 413. nginx already allows 200m
+      # (both the wizard-generated config and the entrypoint-seeded bootstrap
+      # one), so this is the app's half of the same ceiling.
+      BODY_SIZE_LIMIT: ${BODY_SIZE_LIMIT:-209715200}
     volumes:
       # Connection registry (SQLite, FR-31 — holds the plane connections AND
       # the app-generated APP_SECRET) + uploaded backups must survive
