@@ -10,7 +10,7 @@
 # config + TLS are wizard-generated, same volume wiring as ../default). No
 # squid and no separate control-plane Postgres candidate here
 # (DB-topology-focused, not fully prod-shaped) — see ../default for that. No
-# MailHog either — real SMTP only, configured via the wizard or /admin/smtp.
+# mail catcher either — configure a real mail server via the wizard or /admin/smtp.
 # Own DB/minio ports and volumes, but NOTE: every lab's nginx binds host
 # 80/443, so only one lab (default included) can be up at a time.
 #
@@ -48,7 +48,7 @@ services:
       # its own `<base>_control` database (created by init/01-init.sh).
       DB_MARIADB_URL: mysql://siem:${MARIADB_PASSWORD:-siem_password}@mariadb-node1:3306/siem_source_tracker
       REDIS_URL: redis://redis:6379
-      # No SMTP_URL / MailHog here — configure a real SMTP server via the
+      # No mail env var here, and no mail catcher — configure a server via the
       # wizard or /admin/smtp; mail config lives in the DB, never in this env.
       # No APP_SECRET either — the app generates one on first boot and keeps it
       # in the connection registry (REGISTRY_DB_PATH below).

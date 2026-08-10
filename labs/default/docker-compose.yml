@@ -9,9 +9,9 @@
 # pullable, no login), and MariaDB/Postgres/Redis/Squid/MinIO are all
 # stock upstream images — this file never builds anything. Only nginx publishes
 # ports (80/443); the app, MariaDB, Postgres, Redis and Meilisearch stay on the
-# internal compose network only. Unlike the app repo's dev lab, there is no
-# MailHog here — this is the prod-shaped lab, so outbound mail must be a real
-# SMTP server configured via the Initial Configuration Wizard or /admin/smtp.
+# internal compose network only. No mail catcher runs here (nor in the app
+# repo's dev labs any more) — outbound mail is a real server configured by the
+# Initial Configuration Wizard (HTTP API) or at /admin/smtp (either transport).
 # Versioned app image tags (vX.Y.Z) exist in the registry for rollback — see
 # the rollback section in DEPLOY.md.
 #
@@ -306,11 +306,12 @@ services:
       # Optional cache (Redis). Remove to run without it — the app degrades to
       # direct DB reads.
       REDIS_URL: redis://redis:6379
-      # No SMTP_URL here — unlike the app repo's dev lab (which prefills the
-      # wizard's SMTP step with a MailHog catch-all), this prod-shaped lab has
-      # no fake mail catcher. Configure a real SMTP server via the Initial
-      # Configuration Wizard or /admin/smtp; mail config lives in the DB
-      # (SmtpServer rows), never in this env var.
+      # No mail env var of any kind: mail configuration lives in the DB
+      # (SmtpServer rows). The Initial Configuration Wizard sets up an
+      # API-transport server (endpoint + token + sender); direct SMTP is added
+      # afterwards at /admin/smtp. No lab ships a mail catcher — an SMTP sink
+      # cannot answer the HTTP API the wizard configures, and mail is optional
+      # (invite/reset links surface in the UI when nothing is configured).
       #
       # No APP_SECRET either: the app generates a strong one on its first boot
       # and keeps it in the connection registry (see REGISTRY_DB_PATH below),

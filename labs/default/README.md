@@ -1,6 +1,6 @@
 # default
 
-Production / manual-QA deployment lab for **SIEM Source Onboarding Tracker** (app source lives in the separate `siem-tracker` repo; see the [repo-root README](../../README.md) for the full list of labs). The app runs from the published Docker image `ngmaibulat/usiem-tracker:latest` — nothing is built on the host. Topology mirrors the app repo's `containers/default` dev lab (MariaDB master + 2 slaves for the domain plane, Postgres for the control plane, MinIO for uploaded binaries — rich-text images and the GeoIP `.mmdb`), but every service here is a pulled registry image rather than built from source. This is the only lab with nginx/TLS/squid — it's the prod-shaped one; the other labs are DB-topology-focused QA exploration environments. Unlike the dev repo's own lab, there's **no MailHog here** (no lab in this repo runs one) — a fake mail catcher has no place in a stack meant for real deployment, so outbound mail must be a real SMTP server configured via the wizard or `/admin/smtp`.
+Production / manual-QA deployment lab for **SIEM Source Onboarding Tracker** (app source lives in the separate `siem-tracker` repo; see the [repo-root README](../../README.md) for the full list of labs). The app runs from the published Docker image `ngmaibulat/usiem-tracker:latest` — nothing is built on the host. Topology mirrors the app repo's `containers/default` dev lab (MariaDB master + 2 slaves for the domain plane, Postgres for the control plane, MinIO for uploaded binaries — rich-text images and the GeoIP `.mmdb`), but every service here is a pulled registry image rather than built from source. This is the only lab with nginx/TLS/squid — it's the prod-shaped one; the other labs are DB-topology-focused QA exploration environments. There's **no mail catcher here** — and none in the app repo's dev labs either, since one cannot answer the HTTP API the wizard configures. Outbound mail must be a real server, set up by the wizard (endpoint + token) or at `/admin/smtp` (either transport).
 
 ## Deploy
 
@@ -28,7 +28,7 @@ The same two compose commands are also the update procedure — re-run them to r
 
 ## Manual QA
 
-- **Email**: no lab in this repo runs MailHog — outbound mail (invites, password resets, notifications) needs a real SMTP server configured via the wizard or `/admin/smtp`.
+- **Email**: no lab runs a mail catcher — outbound mail (invites, password resets, notifications) needs a real server, configured by the wizard (HTTP API) or at `/admin/smtp` (either transport).
 - **MariaDB replication**: the domain plane is MariaDB (1 master + 2 async binlog/GTID replicas). Inspect it with `docker compose exec mariadb-master mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" -e '...'` (or `mariadb-slave1`/`mariadb-slave2`); no ports are published to the host, matching this repo's "only nginx is externally reachable" convention.
 
 ## Architecture
