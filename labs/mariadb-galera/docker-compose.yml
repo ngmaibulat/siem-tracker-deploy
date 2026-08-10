@@ -346,12 +346,21 @@ services:
     # /admin/logs tails a 0-byte file forever. `nocopy` on the mount below stops
     # the seeding for new volumes; the rm repairs already-seeded ones. 0644 keeps
     # them readable for the app container's non-root user.
+    # The trailing background loop reloads nginx when app.conf or the cert pair
+    # changes — the app writes both but cannot signal this container, so without
+    # it a renewed certificate is never served. Rationale and the `nginx -t`
+    # guard are documented in labs/default/docker-compose.yml.
     command: >
       sh -c 'rm -f /var/log/nginx/access.log /var/log/nginx/error.log;
       touch /var/log/nginx/access.log /var/log/nginx/error.log;
       chmod 644 /var/log/nginx/access.log /var/log/nginx/error.log;
       while [ ! -f /etc/nginx/conf.d/app.conf ]; do sleep 0.3; done;
       until getent hosts app >/dev/null 2>&1; do sleep 1; done;
+      ( last=""; while :; do
+      sum=$$(cat /etc/nginx/conf.d/app.conf /etc/nginx/certs/cert.pem /etc/nginx/certs/key.pem 2>/dev/null | md5sum);
+      if [ "$$sum" != "$$last" ] && nginx -t >/dev/null 2>&1; then
+      if [ -z "$$last" ] || nginx -s reload; then last="$$sum"; fi; fi;
+      sleep 15; done ) &
       exec nginx -g "daemon off;"'
     ports:
       - "80:80"

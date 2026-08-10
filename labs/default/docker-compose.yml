@@ -463,12 +463,32 @@ services:
     #      seeding for new volumes; the rm repairs volumes already seeded by an
     #      earlier deploy. 0644 keeps them readable for the app container's
     #      non-root user, same reasoning as the squid service above.
+    #   4. Watch app.conf and the cert pair, and reload when either changes.
+    #      The app writes both (setup wizard, /admin/tls, and the daily
+    #      `tls-renew` job) into volumes shared with this container, but it has
+    #      no way to signal nginx — which kept its loaded config and its
+    #      in-memory copy of the certificate until a human ran `nginx -s
+    #      reload`. That cost a real deployment: the wizard issued a valid
+    #      Let's Encrypt certificate and wrote a correct TLS config, nothing
+    #      listened on 443, and it read as "Let's Encrypt didn't work". Left
+    #      alone it would have repeated every 90 days, since a renewed
+    #      certificate sits unused until a reload.
+    #      Guarded by `nginx -t`, so a config caught mid-write can never take
+    #      the proxy down — it is simply not adopted, and the next tick retries.
+    #      `last` only advances on a successful reload for the same reason. The
+    #      first pass adopts the checksum without reloading: nginx is starting
+    #      with that exact config. `$$` escapes compose's own interpolation.
     command: >
       sh -c 'rm -f /var/log/nginx/access.log /var/log/nginx/error.log;
       touch /var/log/nginx/access.log /var/log/nginx/error.log;
       chmod 644 /var/log/nginx/access.log /var/log/nginx/error.log;
       while [ ! -f /etc/nginx/conf.d/app.conf ]; do sleep 0.3; done;
       until getent hosts app >/dev/null 2>&1; do sleep 1; done;
+      ( last=""; while :; do
+      sum=$$(cat /etc/nginx/conf.d/app.conf /etc/nginx/certs/cert.pem /etc/nginx/certs/key.pem 2>/dev/null | md5sum);
+      if [ "$$sum" != "$$last" ] && nginx -t >/dev/null 2>&1; then
+      if [ -z "$$last" ] || nginx -s reload; then last="$$sum"; fi; fi;
+      sleep 15; done ) &
       exec nginx -g "daemon off;"'
     ports:
       - "80:80"
