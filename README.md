@@ -46,4 +46,4 @@ A previous workflow — build + push the image from a dev machine, then deploy o
 
 ## Secrets
 
-This repo is public. Each lab's `.env` (and `labs/default/nginx/certs/*.pem`, `playbooks/inventory.txt`, `playbooks/secrets.yml`) are **gitignored** — real values live only on the machines that need them. Docs use placeholders (`<prod-host>`, `<prod-user>`) for the same reason.
+This repo is public. Each lab's `.env` (and `playbooks/inventory.txt`, `playbooks/secrets.yml`) are **gitignored** — real values live only on the machines that need them. Docs use placeholders (`<prod-host>`, `<prod-user>`) for the same reason.

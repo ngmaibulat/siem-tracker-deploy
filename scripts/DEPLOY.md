@@ -92,7 +92,6 @@ tar-архивов больше не нужен — образ тянется и
 | Путь | Назначение |
 |---|---|
 | `/opt/siem-source-tracker/docker-compose.yml` | Compose-конфигурация prod-окружения (из репозитория siem-tracker-deploy) |
-| `/opt/siem-source-tracker/nginx/` | Справочный шаблон конфигурации прокси (рабочий конфиг и сертификаты живут в томах `proxy_conf` / `proxy_certs`, см. §6) |
 | `/opt/siem-source-tracker/.env` | Runtime-переменные приложения |
 | `/opt/siem-source-tracker/deploy_app.sh` | Скрипт деплоя на Linux prod (из репозитория siem-tracker-deploy) |
 | `/opt/siem-source-tracker/backups/` | Бэкапы PostgreSQL перед деплоем |
@@ -233,8 +232,11 @@ docker compose exec nginx nginx -s reload
 > старого каталога `nginx/certs/` при обновлении не подхватятся: скопируйте их в
 > том как `cert.pem`/`key.pem` (`docker compose cp` в контейнер `app` по путям
 > `/app/tls/cert.pem` и `/app/tls/key.pem`) либо заново пройдите шаг «TLS»
-> мастера. Справочный шаблон конфига остается в `nginx/conf.d/app.conf` (в git);
-> скрипт `generate-self-signed.sh` сохранен для ручных установок без мастера.
+> мастера. Ручной установки без мастера больше нет: каталог `nginx/` (справочный
+> конфиг и скрипт `generate-self-signed.sh`) из репозитория удален — TLS выдает
+> только мастер, а для быстрой проверки достаточно HTTP на порту 80. На хостах,
+> развернутых раньше, остаточный `/opt/siem-source-tracker/nginx/` ничем не
+> монтируется и удаляется вручную (`rm -rf`).
 
 Так как доступ теперь идет через nginx, адрес хоста в письмах со ссылками
 берется из значения, сохраненного на шаге «App URL» мастера настройки — вводите

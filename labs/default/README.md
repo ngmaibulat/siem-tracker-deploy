@@ -56,7 +56,7 @@ docker compose cp your-privkey.pem  app:/app/tls/key.pem
 docker compose exec nginx nginx -s reload
 ```
 
-`nginx/certs/` and `../../scripts/generate-self-signed.sh` are legacy — for manual setups that mount `./nginx/certs` themselves (the shipped compose file does not).
+There is no cert directory in this lab and nothing bind-mounts one: the wizard is the only way certificates reach nginx. For a quick local look before you have a certificate, plain HTTP on port 80 is the intended path — the bootstrap config serves the app there.
 
 ## Contents
 
@@ -66,12 +66,10 @@ docker compose exec nginx nginx -s reload
 | `example.env` | Template for the prod `.env` (`cp example.env .env`) |
 | `mariadb/replication.cnf` | Config mounted into all three MariaDB nodes |
 | `mariadb/init-master/01-init.sh` | One-time master init: control-plane sandbox DB + `repl` replication user |
-| `nginx/conf.d/app.conf` | Reference nginx reverse-proxy config |
-| `nginx/certs/` | Legacy TLS cert location for manual setups — not mounted by the compose file (see its README; `*.pem` are gitignored) |
 | `squid/squid.conf` | Egress-proxy config (FR-32) |
 
 The legacy scripted deploy tooling lives at the repo root, [`../../scripts/`](../../scripts) — see there.
 
 ## Secrets
 
-This repo is public. `.env` and `nginx/certs/*.pem` are **gitignored** — real values live only on the machines that need them. The legacy docs/scripts use placeholders (`<prod-host>`, `<prod-user>`) for the same reason.
+This repo is public. `.env` is **gitignored** — real values live only on the machines that need them. No TLS material lives in the repo at all: the wizard writes it straight into the `proxy_certs` volume on the host. The legacy docs/scripts use placeholders (`<prod-host>`, `<prod-user>`) for the same reason.

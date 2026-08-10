@@ -4,10 +4,6 @@
 labs/default/.env
 labs/mariadb-multimaster/.env
 labs/mariadb-galera/.env
-# Real TLS material for the default lab's nginx (see labs/default/nginx/certs/README.md).
-labs/default/nginx/certs/*.pem
-labs/default/nginx/certs/*.csr
-labs/default/nginx/certs/*.key
 # Galera lab log bind mount — keep the directory (.gitkeep), not its contents.
 labs/mariadb-galera/data/mariadb-logs/*
 !labs/mariadb-galera/data/mariadb-logs/.gitkeep

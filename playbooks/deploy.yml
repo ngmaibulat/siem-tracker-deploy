@@ -145,8 +145,13 @@
       # copy rather than synchronize: stock ansible-core, no second collection,
       # and the tree is a few dozen kilobytes of text. The cost is that it copies
       # rather than mirrors — a file deleted from labs/default/ here is not
-      # deleted on the target. That has never mattered for this stack and is
-      # written down so it is a known limit rather than a surprise.
+      # deleted on the target. It has never mattered for this stack: the one
+      # thing it left behind is nginx/ (a reference config and a self-signed pair
+      # for manual TLS setups, since dropped from the lab), which the stack never
+      # mounted — nginx reads proxy_conf/proxy_certs, both filled by the wizard.
+      # `rm -rf {{ siem_app_dir }}/nginx` on a host deployed before that clears
+      # it; nothing depends on it either way. Written down so the limit is known
+      # rather than a surprise.
       - name: The stack files
         ansible.builtin.copy:
             src: "{{ playbook_dir }}/../labs/{{ siem_lab }}/"
@@ -159,22 +164,6 @@
             # gives them, which is not the same answer on every host.
             directory_mode: "0755"
         register: siem_files
-        tags: [deploy]
-
-      # The lab tree carries reference certs for manual, non-wizard setups —
-      # ../scripts/generate-self-signed.sh writes them there. The stack never
-      # reads them: nginx mounts the proxy_certs volume, which the app fills from
-      # the wizard. So the recursive copy above would leave a private key sitting
-      # on the host, outside every volume, serving nothing. Removing them here
-      # also cleans up hosts deployed before this task existed, which the copy
-      # itself never would — it copies, it does not mirror.
-      - name: No stray private keys on the target
-        ansible.builtin.file:
-            path: "{{ siem_app_dir }}/nginx/certs/{{ item }}"
-            state: absent
-        loop:
-            - privkey.pem
-            - fullchain.pem
         tags: [deploy]
 
       # 0600 root: it holds both planes' database passwords once anyone sets
