@@ -1,0 +1,18 @@
+---
+# ansible-galaxy collection install -r requirements.yml
+#
+# One collection, for docker_compose_v2 — the single task in deploy.yml that
+# brings the stack up.
+#
+# Unlike community.docker's docker_container modules, docker_compose_v2 drives
+# the `docker compose` CLI on the target rather than talking to the API through
+# the Python Docker SDK. That is why deploy.yml installs docker-compose-plugin
+# and NOT python3-docker: there is no SDK in the path at all. The module's own
+# stated requirement is the CLI plus compose plugin 2.18.0 or later, which is
+# far below what Docker's apt repository ships today.
+collections:
+    - name: community.docker
+      # 3.6.0 is the release that introduced docker_compose_v2, with project_name
+      # and pull already on it. Nothing here uses a newer option, so the floor is
+      # the module's own introduction.
+      version: ">=3.6.0"

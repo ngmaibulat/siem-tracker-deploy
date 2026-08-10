@@ -1,6 +1,6 @@
 # mariadb-galera
 
-Manual-QA / exploration lab: 3-node MariaDB Galera cluster (synchronous multi-master via certification-based replication). App source lives in the separate `siem-tracker` repo; see the [repo-root README](../README.md) for the full list of labs.
+Manual-QA / exploration lab: 3-node MariaDB Galera cluster (synchronous multi-master via certification-based replication). App source lives in the separate `siem-tracker` repo; see the [repo-root README](../../README.md) for the full list of labs.
 
 Mirrors the app repo's `containers/mariadb-galera` dev lab in topology (minus its MaxScale proxy — removed here; the app connects to the cluster directly), but every service here is a **pulled registry image** (`ngmaibulat/usiem-tracker:latest` for the app) — this lab never builds anything. nginx fronts the app on host 80/443 as the only web entry point (wizard-generated config/TLS, same volume wiring as [`../default`](../default)); no squid here (DB-topology-focused, not fully prod-shaped — see [`../default`](../default)). No MailHog either — real SMTP only, configured via the wizard or `/admin/smtp`; a MinIO service backs the uploaded binaries — rich-text images and the GeoIP `.mmdb` behind enrichment. Every lab's nginx binds 80/443, so only one lab can be up at a time.
 
@@ -14,15 +14,17 @@ The app talks only to node1 (any node would do — Galera is multi-master); node
 ## Deploy
 
 ```bash
-cd mariadb-galera
+cd labs/mariadb-galera
 mkdir -p data/mariadb-logs
 cp example.env .env
 docker compose pull
 docker compose up -d
-docker compose ps        # wait for all three nodes and the app to report healthy
+docker compose ps        # wait for all three nodes, the app, and nginx to report healthy
 ```
 
 The app applies its own pending migrations at startup (FR-47) once it can reach the cluster. On a very first boot, if the Galera cluster is still settling, the app's own retry/reconnect logic (plus `restart: unless-stopped`) handles it — just give it a few seconds and re-check `docker compose ps` / `docker compose logs app`.
+
+`up -d` blocks on `nginx` until the app is healthy, so on a first deploy it sits there through the whole cluster bootstrap. `nginx` reports `healthy` once it is actually serving on 80; if it ever shows `Restarting` instead, recreate it with `docker compose up -d --force-recreate nginx` — see the gotcha in [`../default/README.md`](../default/README.md) for why a plain `restart` is not the thing to reach for.
 
 App: http://localhost (first load goes to the setup wizard; https://localhost works after the wizard's TLS step — apply the generated config with `docker compose exec nginx nginx -s reload`).
 

@@ -8,9 +8,9 @@
 # that mount ./nginx/certs themselves — the `default` lab only, the sole lab
 # with nginx/TLS.
 #
-# Writes privkey.pem + fullchain.pem into default/nginx/certs/ — the
-# filenames the reference default/nginx/conf.d/app.conf expects. Both are
-# gitignored (default/nginx/certs/*.pem) — they're secrets.
+# Writes privkey.pem + fullchain.pem into labs/default/nginx/certs/ — the
+# filenames the reference labs/default/nginx/conf.d/app.conf expects. Both are
+# gitignored (labs/default/nginx/certs/*.pem) — they're secrets.
 #
 # Unlike a bare `-subj "/CN=..."` one-liner, this sets a subjectAltName so modern
 # browsers (and `curl` without -k) accept the cert for localhost. Browsers still
@@ -28,7 +28,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CERT_DIR="$SCRIPT_DIR/../default/nginx/certs"
+CERT_DIR="$SCRIPT_DIR/../labs/default/nginx/certs"
 mkdir -p "$CERT_DIR"
 KEY_FILE="$CERT_DIR/privkey.pem"
 CERT_FILE="$CERT_DIR/fullchain.pem"

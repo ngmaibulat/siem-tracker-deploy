@@ -1,0 +1,327 @@
+---
+# Deploy or update the SIEM Source Onboarding Tracker's `default` lab.
+#
+#   ansible-playbook deploy.yml
+#   ansible-playbook deploy.yml --tags deploy,verify   # skip the Docker install
+#   ./deploy.sh deploy
+#   ./deploy.sh update
+#
+# Self-sufficient: it installs Docker itself rather than depending on
+# baseline.yml having run, so either playbook can run first, or alone.
+#
+# Deploy and update are the same run. The compose file hardcodes
+# ngmaibulat/usiem-tracker:latest, and the app applies its own pending schema
+# migrations at every start (FR-47) — registry-resolved, advisory-lock protected
+# — before it serves traffic. So `pull: always` on one task is the entire update
+# mechanism: there is no migrate step to sequence, and no way for new code to
+# come up against a stale schema.
+- name: Deploy the SIEM tracker
+  hosts: siem_tracker
+  become: true
+  # Facts are load-bearing here, not decoration: docker_apt_release and the
+  # Ubuntu assertion both read ansible_facts.
+  gather_facts: true
+  vars_files:
+      - vars.yml
+
+  pre_tasks:
+      # Tagged for every stage, including --tags deploy,verify: an `update` run
+      # that skipped this would install Docker's apt repository nowhere and then
+      # fail somewhere less legible.
+      - name: This playbook targets Ubuntu Server 24.04 and 26.04
+        ansible.builtin.assert:
+            that:
+                - ansible_facts['distribution'] == 'Ubuntu'
+                - ansible_facts['distribution_major_version'] | int >= 24
+            fail_msg: >-
+                found {{ ansible_facts['distribution'] }}
+                {{ ansible_facts['distribution_version'] }}.
+                Everything below assumes apt, Ubuntu's file layout, and
+                Docker's own apt repository for that release.
+        tags: [docker, deploy, verify]
+
+      # --- Docker ---------------------------------------------------------
+
+      # python3-debian is for deb822_repository, not for Docker. Note what is
+      # NOT here: python3-docker. docker_compose_v2 drives the `docker compose`
+      # CLI on this host rather than the API through the Python SDK, so the SDK
+      # would be an unused package installed on every target for nothing.
+      - name: Bootstrap packages for the Docker repository
+        ansible.builtin.apt:
+            name:
+                - ca-certificates
+                - curl
+                - gnupg
+                - python3-debian
+            state: present
+            update_cache: true
+            cache_valid_time: 3600
+        tags: [docker]
+
+      - name: Docker's apt signing key
+        ansible.builtin.get_url:
+            url: https://download.docker.com/linux/ubuntu/gpg
+            dest: /etc/apt/keyrings/docker.asc
+            owner: root
+            group: root
+            # 0644: apt reads this as _apt, not as root.
+            mode: "0644"
+        tags: [docker]
+
+      # dpkg's own answer rather than a map from ansible_facts['architecture'],
+      # which reports the kernel's name for the machine (x86_64, aarch64) and not
+      # the one apt indexes by (amd64, arm64).
+      - name: The host's dpkg architecture
+        ansible.builtin.command: dpkg --print-architecture
+        register: siem_dpkg_arch
+        changed_when: false
+        tags: [docker]
+
+      - name: Docker's apt repository
+        ansible.builtin.deb822_repository:
+            name: docker
+            types: [deb]
+            uris: https://download.docker.com/linux/ubuntu
+            suites: ["{{ docker_apt_release }}"]
+            components: [stable]
+            architectures: ["{{ siem_dpkg_arch.stdout | trim }}"]
+            signed_by: /etc/apt/keyrings/docker.asc
+            state: present
+            enabled: true
+        register: siem_docker_repo
+        tags: [docker]
+
+      # docker-compose-plugin is the one that matters: docker_compose_v2 requires
+      # the compose plugin (2.18.0 or later) on the target and fails at the first
+      # task without it. buildx is deliberately absent — nothing in this repo
+      # builds an image anywhere, on any host.
+      - name: Docker Engine, the CLI and the compose plugin
+        ansible.builtin.apt:
+            name:
+                - docker-ce
+                - docker-ce-cli
+                - containerd.io
+                - docker-compose-plugin
+            state: present
+            # Only when the repository file actually changed. An unconditional
+            # refresh makes every run pay for an apt update that has nothing to
+            # find.
+            update_cache: "{{ siem_docker_repo.changed }}"
+        tags: [docker]
+
+      - name: Docker is running and enabled
+        ansible.builtin.systemd_service:
+            name: docker
+            state: started
+            enabled: true
+        tags: [docker]
+
+  tasks:
+      # --- the stack ------------------------------------------------------
+
+      # root:root and 0755. Compose runs as root here — it publishes 80 and 443,
+      # which an unprivileged user cannot bind — so there is no unprivileged
+      # account that needs to read this tree, and .env below stays 0600 root.
+      - name: The stack directory
+        ansible.builtin.file:
+            path: "{{ siem_app_dir }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+        tags: [deploy]
+
+      # The lab's CONTENTS, not the directory: the trailing slash on src is what
+      # puts docker-compose.yml at the root of siem_app_dir rather than in a
+      # `default/` subdirectory under it — which would change the Compose project
+      # name, and with it the prefix on every existing volume.
+      #
+      # `mode: preserve` keeps mariadb/init-master/01-init.sh executable. Without
+      # it the file arrives 0644, the MariaDB image's entrypoint silently
+      # declines to run it, and the master comes up with no `repl` account and no
+      # control-plane sandbox database — a failure that surfaces later, on the
+      # slaves, as an authentication error against a user that was never created.
+      #
+      # copy rather than synchronize: stock ansible-core, no second collection,
+      # and the tree is a few dozen kilobytes of text. The cost is that it copies
+      # rather than mirrors — a file deleted from labs/default/ here is not
+      # deleted on the target. That has never mattered for this stack and is
+      # written down so it is a known limit rather than a surprise.
+      - name: The stack files
+        ansible.builtin.copy:
+            src: "{{ playbook_dir }}/../labs/{{ siem_lab }}/"
+            dest: "{{ siem_app_dir }}/"
+            owner: root
+            group: root
+            mode: preserve
+            # `mode: preserve` covers files only; without this, directories
+            # created by the recursive copy take whatever the remote umask
+            # gives them, which is not the same answer on every host.
+            directory_mode: "0755"
+        register: siem_files
+        tags: [deploy]
+
+      # The lab tree carries reference certs for manual, non-wizard setups —
+      # ../scripts/generate-self-signed.sh writes them there. The stack never
+      # reads them: nginx mounts the proxy_certs volume, which the app fills from
+      # the wizard. So the recursive copy above would leave a private key sitting
+      # on the host, outside every volume, serving nothing. Removing them here
+      # also cleans up hosts deployed before this task existed, which the copy
+      # itself never would — it copies, it does not mirror.
+      - name: No stray private keys on the target
+        ansible.builtin.file:
+            path: "{{ siem_app_dir }}/nginx/certs/{{ item }}"
+            state: absent
+        loop:
+            - privkey.pem
+            - fullchain.pem
+        tags: [deploy]
+
+      # 0600 root: it holds both planes' database passwords once anyone sets
+      # them. no_log because a diff of this file in check mode would print them.
+      #
+      # Written unconditionally, so the file on the host is always what vars.yml
+      # plus the run's -e say it should be. Hand edits on the target do not
+      # survive a deploy — that is the point of having one source.
+      - name: The stack .env
+        ansible.builtin.template:
+            src: env.j2
+            dest: "{{ siem_app_dir }}/.env"
+            owner: root
+            group: root
+            mode: "0600"
+        no_log: true
+        tags: [deploy]
+
+      # One task, and the only one that touches Docker. remove_orphans cleans up
+      # containers from a service that a compose-file change dropped; it removes
+      # no volumes, so it cannot take the databases with it.
+      #
+      # No `wait: true`. The app's own startup does the schema migration before
+      # it reports healthy, and on a big pending migration that is minutes —
+      # long enough that the compose client's wait is the wrong place to sit. The
+      # post_tasks below do the waiting, and say what they are waiting for.
+      #
+      # That said, this task is no longer instant: labs/default's nginx now
+      # declares `depends_on: app: condition: service_healthy`, so compose itself
+      # blocks here until the app is healthy before it will start the proxy. The
+      # trade was deliberate — see the comment on that service. It buys a loud
+      # "dependency failed to start" when the app cannot come up at all, instead
+      # of a silent probe timeout downstream that says nothing about the cause.
+      # The post_tasks still run, and are still what report progress.
+      - name: The stack is up
+        community.docker.docker_compose_v2:
+            project_src: "{{ siem_app_dir }}"
+            project_name: "{{ siem_compose_project }}"
+            state: present
+            pull: always
+            remove_orphans: true
+        tags: [deploy]
+
+  post_tasks:
+      # Waited for FIRST, and separately from the HTTP probe below, because these
+      # are two different questions and only one of them is slow. This one is
+      # "has the app finished coming up", which on a fresh install means a
+      # MariaDB volume initialising from empty and then FR-47 applying the whole
+      # schema on both planes — observed at ten minutes on a small host, twice
+      # the entire budget the HTTP probe used to allow. Splitting them means a
+      # timeout names which half is stuck instead of just reporting that port 80
+      # never answered.
+      #
+      # 120 × 10s = twenty minutes. Generous on purpose: the cost of a too-small
+      # budget is a red deploy on a stack that was going to be fine.
+      #
+      # The container name is hardcoded per lab in the compose file
+      # (`container_name: siem-source-tracker-app` in labs/default), and equals
+      # {{ siem_compose_project }}-app for that lab — which is the only lab this
+      # playbook deploys, since vars.yml pins `siem_lab: default`. Change both
+      # together if that ever stops being true.
+      - name: Wait for the app to finish migrating and report healthy
+        community.docker.docker_container_info:
+            name: "{{ siem_compose_project }}-app"
+        register: siem_app_info
+        # default(''): before the container exists the whole .container key is
+        # null, and an undefined-variable error in the retry condition would end
+        # the wait on the first attempt — the one attempt guaranteed to be early.
+        until: siem_app_info.container.State.Health.Status | default('') == 'healthy'
+        retries: 120
+        delay: 10
+        changed_when: false
+        tags: [verify]
+
+      # Probed from the TARGET, not from the control node: a stack that is up and
+      # answering should not read as a failed deploy because DNS has not caught
+      # up or a security group has port 80 closed to you.
+      #
+      # Any of these codes is a pass. On a fresh host nginx is serving the
+      # bootstrap HTTP-only config the app's entrypoint seeds before the wizard
+      # has ever run, and the app redirects to /setup; on a configured one it
+      # redirects to HTTPS or the login page. What is being asserted is that
+      # nginx and the app are both up and talking to each other, not which page
+      # came back.
+      #
+      # 120 × 5s = ten minutes. The task above has already waited out the slow
+      # part, so this should pass on its first or second attempt; the budget is
+      # here for the gap between the app reporting healthy and nginx clearing its
+      # own start_period, plus whatever a loaded host adds to that.
+      - name: Wait for the stack to answer
+        ansible.builtin.uri:
+            url: http://127.0.0.1/
+            follow_redirects: none
+            status_code: [200, 301, 302, 303, 307, 308]
+        register: siem_health
+        # `default(-1)` rather than a bare .status: a refused connection returns
+        # a result with no usable status, and an undefined-variable error in the
+        # retry condition would end the wait on the first attempt — which is the
+        # one attempt guaranteed to be too early.
+        until: siem_health.status | default(-1) in [200, 301, 302, 303, 307, 308]
+        retries: 120
+        delay: 5
+        changed_when: false
+        tags: [verify]
+
+      # Worth calling out because schema changes ride along with the image and
+      # environment changes do NOT — see ../upgrade.md. A run that also moved the
+      # compose file is the run where a new or changed variable landed, and the
+      # only one where reading the diff is worth the minute it costs.
+      #
+      # default(false): siem_files belongs to the `deploy` tag, so a --tags verify
+      # run never registered it.
+      - name: The stack files changed in this run
+        ansible.builtin.debug:
+            msg:
+                - "docker-compose.yml or its companions changed on the target,"
+                - "not just the image. If a compose-level variable moved with it,"
+                - "the containers were recreated with the new environment — see"
+                - "../upgrade.md, 'When the compose file itself changed'."
+        when: siem_files.changed | default(false)
+        tags: [verify]
+
+      - name: The operator-facing URL
+        ansible.builtin.set_fact:
+            # siem_app_url when it was pinned, because that is the origin the app
+            # itself builds links against. Otherwise the inventory name, which is
+            # the FQDN the host was provisioned with in the ordinary case.
+            siem_url: "{{ siem_app_url | default('https://' ~ inventory_hostname) }}"
+        tags: [verify]
+
+      - name: Finish the install in a browser
+        ansible.builtin.debug:
+            msg:
+                - "The stack is up at {{ siem_url }}"
+                - ""
+                - "On a FRESH install, open it and run the Initial Configuration"
+                - "Wizard: first admin, app URL, SMTP server, forecast target"
+                - "date, TLS certificate. Nothing above configured any of those —"
+                - "they live in the database, not in .env."
+                - ""
+                - "The wizard's TLS step writes cert.pem + key.pem into the"
+                - "proxy_certs volume and the real nginx config into proxy_conf."
+                - "nginx does not pick them up on its own — once the wizard is"
+                - "done, on the host:"
+                - "  cd {{ siem_app_dir }} && docker compose exec nginx nginx -s reload"
+                - ""
+                - "On an EXISTING install this was an update: the app migrated"
+                - "its own schema at startup, before serving traffic. Nothing"
+                - "else to do."
+        tags: [verify]

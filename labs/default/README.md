@@ -1,13 +1,13 @@
 # default
 
-Production / manual-QA deployment lab for **SIEM Source Onboarding Tracker** (app source lives in the separate `siem-tracker` repo; see the [repo-root README](../README.md) for the full list of labs). The app runs from the published Docker image `ngmaibulat/usiem-tracker:latest` — nothing is built on the host. Topology mirrors the app repo's `containers/default` dev lab (MariaDB master + 2 slaves for the domain plane, Postgres for the control plane, MinIO for uploaded binaries — rich-text images and the GeoIP `.mmdb`), but every service here is a pulled registry image rather than built from source. This is the only lab with nginx/TLS/squid — it's the prod-shaped one; the other labs are DB-topology-focused QA exploration environments. Unlike the dev repo's own lab, there's **no MailHog here** (no lab in this repo runs one) — a fake mail catcher has no place in a stack meant for real deployment, so outbound mail must be a real SMTP server configured via the wizard or `/admin/smtp`.
+Production / manual-QA deployment lab for **SIEM Source Onboarding Tracker** (app source lives in the separate `siem-tracker` repo; see the [repo-root README](../../README.md) for the full list of labs). The app runs from the published Docker image `ngmaibulat/usiem-tracker:latest` — nothing is built on the host. Topology mirrors the app repo's `containers/default` dev lab (MariaDB master + 2 slaves for the domain plane, Postgres for the control plane, MinIO for uploaded binaries — rich-text images and the GeoIP `.mmdb`), but every service here is a pulled registry image rather than built from source. This is the only lab with nginx/TLS/squid — it's the prod-shaped one; the other labs are DB-topology-focused QA exploration environments. Unlike the dev repo's own lab, there's **no MailHog here** (no lab in this repo runs one) — a fake mail catcher has no place in a stack meant for real deployment, so outbound mail must be a real SMTP server configured via the wizard or `/admin/smtp`.
 
 ## Deploy
 
 From this directory:
 
 ```bash
-cd default
+cd labs/default
 cp example.env .env           # nothing is strictly required to fill in — see example.env's
                               # "--- Required ---"/"--- Optional ---" split (APP_URL/TARGET_DATE
                               # are set via the wizard below; pin them here only if you want a
@@ -20,7 +20,7 @@ docker compose up -d               # bring the stack up (runs pending DB migrati
 
 Then, on the first deploy:
 
-1. Wait until the app is online — `docker compose ps` shows the `app` service as `healthy` (the image ships a HEALTHCHECK).
+1. Wait until the app is online — `docker compose ps` shows the `app` service as `healthy` (the image ships a HEALTHCHECK). `up -d` will sit here on a first deploy: `nginx` gates on the app being healthy, and the app in turn waits out MariaDB initializing an empty volume. Ten minutes is normal; watch it with `docker compose logs -f mariadb-master app`. `nginx` reports `healthy` once it is actually serving on 80.
 2. Open the host in a browser (the address behind nginx — same as `APP_URL` if you pinned it in `.env`) and follow the initial configuration wizard, which is where the app URL actually gets saved.
 3. The app restarts when the wizard completes; once it is back online, consider restoring a DB backup from the UI (backups are managed in the app).
 
@@ -41,9 +41,10 @@ The same two compose commands are also the update procedure — re-run them to r
 
 ### Gotchas
 
-- **Postgres major upgrades** (image tag bump) do not work on an existing `postgres_data` volume — a dump/restore migration is required; see the warning in `docker-compose.yml` and `../scripts/DEPLOY.md` §6. The volume mounts `/var/lib/postgresql` (parent dir), the PG 18+ convention.
+- **Postgres major upgrades** (image tag bump) do not work on an existing `postgres_data` volume — a dump/restore migration is required; see the warning in `docker-compose.yml` and `../../scripts/DEPLOY.md` §6. The volume mounts `/var/lib/postgresql` (parent dir), the PG 18+ convention.
 - **`POSTGRES_DB` doesn't retrofit an existing volume.** The `postgres` service's `POSTGRES_DB` points at `siem_source_tracker`. That env var is only honored on a *fresh* `postgres_data` volume — on an already-initialized one it has no effect; a volume from an older release is still there under the old `siem_source_tracker_control` name. Start from a fresh volume, or rename the DB by hand (`ALTER DATABASE ... RENAME TO ...`).
 - **MariaDB replication is async, not synchronous** — a slave can briefly lag the master. This only matters if you're inspecting slave state directly (`SHOW SLAVE STATUS`) right after a write.
+- **Nothing answering on 80/443? Check `docker compose ps` before anything else.** nginx resolves `app` once, at config-parse time, and exits if it cannot — which used to turn a slow database init into a crash loop that kept the proxy down for up to a further ~65s of restart backoff after the app was ready, and on one deploy did not clear on its own at all. nginx now waits for the name to resolve instead of starting into that, and carries a healthcheck so the state is visible without reading `docker compose logs nginx`. If you ever do find it `Restarting`, `docker compose up -d --force-recreate nginx` is the reliable fix.
 
 ## TLS
 
@@ -55,7 +56,7 @@ docker compose cp your-privkey.pem  app:/app/tls/key.pem
 docker compose exec nginx nginx -s reload
 ```
 
-`nginx/certs/` and `../scripts/generate-self-signed.sh` are legacy — for manual setups that mount `./nginx/certs` themselves (the shipped compose file does not).
+`nginx/certs/` and `../../scripts/generate-self-signed.sh` are legacy — for manual setups that mount `./nginx/certs` themselves (the shipped compose file does not).
 
 ## Contents
 
@@ -69,7 +70,7 @@ docker compose exec nginx nginx -s reload
 | `nginx/certs/` | Legacy TLS cert location for manual setups — not mounted by the compose file (see its README; `*.pem` are gitignored) |
 | `squid/squid.conf` | Egress-proxy config (FR-32) |
 
-The legacy scripted deploy tooling lives at the repo root, [`../scripts/`](../scripts) — see there.
+The legacy scripted deploy tooling lives at the repo root, [`../../scripts/`](../../scripts) — see there.
 
 ## Secrets
 

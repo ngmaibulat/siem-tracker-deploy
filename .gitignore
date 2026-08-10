@@ -1,13 +1,25 @@
 # Secrets — never commit (this repo is public).
 # Real per-lab env (copy example.env → .env in each lab dir and fill in).
 .env
-default/.env
-mariadb-multimaster/.env
-mariadb-galera/.env
-# Real TLS material for the default lab's nginx (see default/nginx/certs/README.md).
-default/nginx/certs/*.pem
-default/nginx/certs/*.csr
-default/nginx/certs/*.key
+labs/default/.env
+labs/mariadb-multimaster/.env
+labs/mariadb-galera/.env
+# Real TLS material for the default lab's nginx (see labs/default/nginx/certs/README.md).
+labs/default/nginx/certs/*.pem
+labs/default/nginx/certs/*.csr
+labs/default/nginx/certs/*.key
 # Galera lab log bind mount — keep the directory (.gitkeep), not its contents.
-mariadb-galera/data/mariadb-logs/*
-!mariadb-galera/data/mariadb-logs/.gitkeep
+labs/mariadb-galera/data/mariadb-logs/*
+!labs/mariadb-galera/data/mariadb-logs/.gitkeep
+
+# --- playbooks ---
+#
+# The real inventory: it names your hosts, so it stays out of a public repo.
+# inventory.example.txt is the tracked template.
+playbooks/inventory.txt
+# The documented place for an ansible-vault file holding the stack's passwords
+# (`./deploy.sh deploy -e @secrets.yml --ask-vault-pass`). Excluded even though
+# vault content is encrypted — a committed vault is a committed ciphertext to
+# grind against, and vars.yml holds no secrets precisely so this never has to
+# be committed.
+playbooks/secrets.yml

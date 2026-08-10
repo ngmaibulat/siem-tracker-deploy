@@ -1,0 +1,218 @@
+---
+# Host baseline: package updates, time, locale, and a prompt that tells you
+# which machine you are on.
+#
+#   ansible-playbook baseline.yml
+#   ./deploy.sh baseline
+#
+# Nothing here knows anything about the tracker. It is separate from deploy.yml
+# because it answers a different question — "is this host sane?" rather than "is
+# the stack current?" — and because it is the slow half: an apt dist-upgrade has
+# no business running every time you ship a new image.
+#
+# deploy.yml stays self-sufficient: it installs Docker itself rather than
+# depending on this playbook having run. Either can run first, or alone.
+- name: Baseline configuration
+  hosts: siem_tracker
+  become: true
+  gather_facts: true
+  vars_files:
+      - vars.yml
+
+  tasks:
+      - name: This playbook targets Ubuntu Server 24.04 and 26.04
+        ansible.builtin.assert:
+            that:
+                - ansible_facts['distribution'] == 'Ubuntu'
+                - ansible_facts['distribution_major_version'] | int >= 24
+            fail_msg: >-
+                found {{ ansible_facts['distribution'] }}
+                {{ ansible_facts['distribution_version'] }}.
+                Everything below assumes apt and Ubuntu's file layout.
+
+      # --- packages ------------------------------------------------------
+
+      - name: Update the apt cache
+        ansible.builtin.apt:
+            update_cache: true
+            cache_valid_time: 3600
+
+      - name: Upgrade installed packages
+        ansible.builtin.apt:
+            upgrade: "{{ baseline_apt_upgrade }}"
+        # apt reports changed on any upgrade, which is correct and also means
+        # this task is the reason a baseline run is never idempotent-quiet. That
+        # is expected, not a bug to paper over with changed_when: false.
+
+      - name: Baseline packages
+        ansible.builtin.apt:
+            name: "{{ baseline_packages }}"
+            state: present
+
+      - name: Remove packages nothing depends on any more
+        ansible.builtin.apt:
+            autoremove: true
+            purge: true
+
+      # --- unattended security upgrades ----------------------------------
+
+      - name: Unattended upgrades
+        ansible.builtin.apt:
+            name: unattended-upgrades
+            state: "{{ 'present' if baseline_unattended_upgrades else 'absent' }}"
+
+      # Written as its own file rather than editing 50unattended-upgrades,
+      # because apt reads 20auto-upgrades last-wins and a package upgrade will
+      # happily rewrite the file it ships.
+      - name: Enable unattended upgrades, without automatic reboots
+        ansible.builtin.copy:
+            dest: /etc/apt/apt.conf.d/20auto-upgrades
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+                // Managed by Ansible — siem-tracker-deploy playbooks/baseline.yml
+                APT::Periodic::Update-Package-Lists "1";
+                APT::Periodic::Unattended-Upgrade "1";
+                // Deliberately absent: Unattended-Upgrade::Automatic-Reboot.
+                // Patching this host unattended is good; rebooting it at 4am
+                // because a kernel landed — and taking the databases down with
+                // it, unwatched — is not.
+        when: baseline_unattended_upgrades
+
+      # --- time ----------------------------------------------------------
+
+      # Correct time is not cosmetic here: TLS validation fails in confusing
+      # ways on a host whose clock has drifted, and both the daily snapshot
+      # (FR-14) and scheduled report delivery (FR-46) fire off this clock.
+      - name: Time synchronisation is running
+        ansible.builtin.systemd_service:
+            name: systemd-timesyncd
+            state: started
+            enabled: true
+
+      - name: Current timezone
+        ansible.builtin.command: timedatectl show --property=Timezone --value
+        register: baseline_current_tz
+        changed_when: false
+
+      # timedatectl rather than community.general.timezone, to avoid pulling a
+      # second collection in for one task.
+      - name: Set the timezone
+        ansible.builtin.command: timedatectl set-timezone {{ baseline_timezone }}
+        when: baseline_current_tz.stdout | trim != baseline_timezone
+        changed_when: true
+
+      # --- /etc/environment ----------------------------------------------
+
+      # lineinfile per key, NOT a templated file: /etc/environment ships with a
+      # PATH that other packages append to, and replacing it wholesale is how a
+      # host ends up with a PATH missing /snap/bin.
+      #
+      # Only plain KEY=value belongs here. pam_env reads this file literally —
+      # no shell, no $expansion, no quoting rules — so anything needing either
+      # goes in /etc/profile.d instead. That is why PS1 is not here.
+      - name: Environment variables
+        ansible.builtin.lineinfile:
+            path: /etc/environment
+            regexp: "^{{ item.key }}="
+            line: "{{ item.key }}={{ item.value }}"
+            state: present
+            owner: root
+            group: root
+            mode: "0644"
+            create: true
+        loop: "{{ baseline_environment | dict2items }}"
+        loop_control:
+            label: "{{ item.key }}"
+
+      # --- the prompt ----------------------------------------------------
+
+      # A drop-in, because PS1 cannot come from /etc/environment.
+      #
+      # It also exports force_color_prompt, and that is not redundant. Which of
+      # the two actually takes effect depends on the account:
+      #
+      #   root      /root/.bashrc ships with its PS1 lines commented out, so the
+      #             PS1 set here survives and you get the red hostname.
+      #   ubuntu    ~/.bashrc sets PS1 unconditionally and runs AFTER this, so
+      #             our PS1 loses — but Ubuntu's own .bashrc honours
+      #             force_color_prompt, so that account still gets a coloured
+      #             prompt rather than a plain one.
+      #
+      # Rewriting every user's ~/.bashrc to win outright was rejected: it is a
+      # file people edit, and clobbering it to change a colour is not a trade
+      # worth making.
+      - name: The shell prompt
+        ansible.builtin.copy:
+            dest: /etc/profile.d/10-prompt.sh
+            owner: root
+            group: root
+            # 0644 and NOT executable. Files in profile.d are sourced, not run,
+            # and an executable bit here suggests otherwise to the next reader.
+            mode: "0644"
+            content: |
+                # Managed by Ansible — siem-tracker-deploy playbooks/baseline.yml
+                # Local edits will be overwritten on the next baseline run.
+
+                # bash only: the escapes below are bash PS1 syntax, and dash
+                # would render them literally into the prompt.
+                [ -n "${BASH_VERSION:-}" ] || return 0
+
+                # Interactive only. Setting PS1 in a non-interactive shell is
+                # harmless but pointless, and some scripts test for it.
+                case $- in
+                    *i*) ;;
+                    *) return 0 ;;
+                esac
+
+                # Read by Ubuntu's stock ~/.bashrc, which then colours its own
+                # prompt. This is what covers accounts whose ~/.bashrc overrides
+                # the PS1 set below.
+                export force_color_prompt=yes
+
+                PS1='{{ baseline_ps1 }}'
+
+      # profile.d is sourced by LOGIN shells only, so an interactive non-login
+      # bash — `bash` inside tmux, `su` without a dash — would miss it entirely
+      # and the prompt would change depending on how you got there. blockinfile
+      # with a marker so this stays one managed block rather than accumulating a
+      # copy per run.
+      - name: Source the prompt from non-login interactive shells too
+        ansible.builtin.blockinfile:
+            path: /etc/bash.bashrc
+            marker: "# {mark} ANSIBLE MANAGED — siem-tracker prompt"
+            block: |
+                if [ -r /etc/profile.d/10-prompt.sh ]; then
+                    . /etc/profile.d/10-prompt.sh
+                fi
+            create: false
+
+      # --- reboot --------------------------------------------------------
+
+      - name: Does the host want a reboot?
+        ansible.builtin.stat:
+            path: /var/run/reboot-required
+        register: baseline_reboot_marker
+
+      # The stack's restart policy is unless-stopped, so it comes back on its
+      # own — but "comes back" is not "came back correctly", and nothing here
+      # watches it. Hence the opt-in.
+      - name: Reboot
+        ansible.builtin.reboot:
+            msg: Rebooting after a baseline package upgrade
+            reboot_timeout: 600
+        when:
+            - baseline_reboot_marker.stat.exists
+            - baseline_reboot_if_required | bool
+
+      - name: A reboot is pending and was NOT taken
+        ansible.builtin.debug:
+            msg:
+                - "/var/run/reboot-required exists: a package upgrade wants a reboot."
+                - "Not rebooting, because baseline_reboot_if_required is false."
+                - "When the window suits you:"
+                - "  ./deploy.sh baseline -e baseline_reboot_if_required=true"
+        when:
+            - baseline_reboot_marker.stat.exists
+            - not (baseline_reboot_if_required | bool)

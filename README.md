@@ -6,18 +6,18 @@ Production / manual-QA deployment stack for **SIEM Source Onboarding Tracker** (
 
 | Lab | Mirrors (app repo) | Topology | App URL |
 |---|---|---|---|
-| [`default/`](default/README.md) | `containers/default` | nginx (TLS) → app → MariaDB master+2 slaves (domain) + Postgres (control) + Redis + Squid + Meilisearch + MinIO + Scheduler | https://localhost |
-| [`mariadb-multimaster/`](mariadb-multimaster/README.md) | `containers/mariadb-multimaster` | nginx (TLS) → app → 2-node circular MariaDB replication (binlog/GTID) + MinIO + Scheduler | https://localhost |
-| [`mariadb-galera/`](mariadb-galera/README.md) | `containers/mariadb-galera` | nginx (TLS) → app → 3-node Galera cluster + MinIO + Scheduler | https://localhost |
+| [`labs/default/`](labs/default/README.md) | `containers/default` | nginx (TLS) → app → MariaDB master+2 slaves (domain) + Postgres (control) + Redis + Squid + Meilisearch + MinIO + Scheduler | https://localhost |
+| [`labs/mariadb-multimaster/`](labs/mariadb-multimaster/README.md) | `containers/mariadb-multimaster` | nginx (TLS) → app → 2-node circular MariaDB replication (binlog/GTID) + MinIO + Scheduler | https://localhost |
+| [`labs/mariadb-galera/`](labs/mariadb-galera/README.md) | `containers/mariadb-galera` | nginx (TLS) → app → 3-node Galera cluster + MinIO + Scheduler | https://localhost |
 
-`default/` is the prod-shaped lab — the only one with nginx/TLS/squid/Meilisearch, and the one to use for an actual deployment. `mariadb-multimaster/` and `mariadb-galera/` are DB-topology-focused QA/exploration labs (no squid/Meilisearch/control-plane Postgres candidate) — bring them up to poke at a specific replication/clustering behavior without touching your `default/` deployment. No lab runs MailHog — a fake mail catcher has no place here; every lab needs a real SMTP server, configured via the wizard or `/admin/smtp`. Every lab does run MinIO, backing the uploaded binaries — the rich-text editor's pasted images and the GeoIP `.mmdb` behind enrichment. Every lab fronts the app with its own nginx on host ports **80/443** (the only web entry point — the app publishes no ports; first load serves the setup wizard over HTTP, HTTPS works after the wizard's TLS step), so **only one lab can be up at a time**; every other published port (DB nodes) is distinct per lab.
+`labs/default/` is the prod-shaped lab — the only one with nginx/TLS/squid/Meilisearch, and the one to use for an actual deployment. `labs/mariadb-multimaster/` and `labs/mariadb-galera/` are DB-topology-focused QA/exploration labs (no squid/Meilisearch/control-plane Postgres candidate) — bring them up to poke at a specific replication/clustering behavior without touching your `labs/default/` deployment. No lab runs MailHog — a fake mail catcher has no place here; every lab needs a real SMTP server, configured via the wizard or `/admin/smtp`. Every lab does run MinIO, backing the uploaded binaries — the rich-text editor's pasted images and the GeoIP `.mmdb` behind enrichment. Every lab fronts the app with its own nginx on host ports **80/443** (the only web entry point — the app publishes no ports; first load serves the setup wizard over HTTP, HTTPS works after the wizard's TLS step), so **only one lab can be up at a time**; every other published port (DB nodes) is distinct per lab.
 
 ## Deploy a lab
 
 From inside the lab's own directory (there is no root-level compose file):
 
 ```bash
-cd default   # or mariadb-multimaster / mariadb-galera
+cd labs/default   # or labs/mariadb-multimaster / labs/mariadb-galera
 cp example.env .env
 chmod 600 .env               # it holds secrets — keep it owner-readable only
 
@@ -27,10 +27,23 @@ docker compose up -d               # bring the stack up (runs pending DB migrati
 
 Then open the lab's App URL and follow the initial configuration wizard. The same two commands are also the update procedure. See each lab's own README for lab-specific notes (verify commands, recovery procedures, port tables).
 
+## Deploy to a real host (`playbooks/`)
+
+The same thing on a remote machine, over SSH, with Docker installed for you — Ansible, one host group, one entry point. It deploys **`labs/default` only**: the other two labs are local QA environments, and a host can run exactly one stack anyway (every lab's nginx binds 80/443).
+
+```bash
+cd playbooks
+cp inventory.example.txt inventory.txt   # then name your host in it
+./deploy.sh                              # host baseline, then the stack
+./deploy.sh update                       # the fast path for a new image
+```
+
+The lab tree is copied to `/opt/siem-source-tracker/` on the target, `.env` is templated there at mode 0600, and the stack is brought up with `pull: always` — which is the whole update mechanism, since the app migrates itself at startup. See [`playbooks/README.md`](playbooks/README.md).
+
 ## Legacy scripted deploy (`scripts/`)
 
-A previous workflow — build + push the image from a dev machine, then deploy over SSH — still works, is specific to the `default` lab, and is documented in [`scripts/DEPLOY.md`](scripts/DEPLOY.md). Superseded by the plain `docker compose pull && up -d` workflow above; kept for now.
+A previous workflow — build + push the image from a dev machine, then deploy over SSH — still works, is specific to the `labs/default` lab, and is documented in [`scripts/DEPLOY.md`](scripts/DEPLOY.md). Superseded by the plain `docker compose pull && up -d` workflow above (and, for a remote host, by `playbooks/`); kept for now.
 
 ## Secrets
 
-This repo is public. Each lab's `.env` (and `default/nginx/certs/*.pem`) are **gitignored** — real values live only on the machines that need them. Docs use placeholders (`<prod-host>`, `<prod-user>`) for the same reason.
+This repo is public. Each lab's `.env` (and `labs/default/nginx/certs/*.pem`, `playbooks/inventory.txt`, `playbooks/secrets.yml`) are **gitignored** — real values live only on the machines that need them. Docs use placeholders (`<prod-host>`, `<prod-user>`) for the same reason.

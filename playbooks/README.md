@@ -1,0 +1,133 @@
+# Ansible deployment
+
+Deploys and updates the **`default` lab** — the prod-shaped one — on **Ubuntu Server 24.04 or 26.04**. One Compose stack, one directory on the target, no sibling services to orchestrate, so this is two flat playbooks, no roles.
+
+It is the `docker compose pull && up -d` workflow from [the repo-root README](../README.md), executed over SSH, with Docker installed for you and the `.env` written from one source.
+
+```bash
+cd playbooks
+cp inventory.example.txt inventory.txt
+vim inventory.txt          # name your host
+./deploy.sh
+```
+
+That is the whole first deploy. Then open the host in a browser and run the Initial Configuration Wizard — the playbook prints the URL and says so.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `deploy.sh` | The entry point. Every ansible call for this stack lives here. |
+| `baseline.yml` | Host hygiene: packages, unattended upgrades, time, locale, prompt. Knows nothing about the tracker. |
+| `deploy.yml` | The stack: Docker, the lab tree, `.env`, `docker compose up`, and a readiness check. |
+| `vars.yml` | Every variable both playbooks read. Tracked, and deliberately holds no secrets. |
+| `templates/env.j2` | The stack's `.env`, written at mode 0600 on the target. |
+| `inventory.example.txt` | Tracked template. Copy to `inventory.txt`. |
+| `inventory.txt` | Your real inventory. **Gitignored** — this repo is public. |
+| `ansible.cfg` | Names the inventory, so `-i` is never typed. Lives here, not at the repo root, which is why every command runs from this directory. |
+| `requirements.yml` | One collection: `community.docker`, for `docker_compose_v2`. |
+
+## deploy.sh
+
+```
+./deploy.sh                 # baseline, then deploy
+./deploy.sh baseline        # host hygiene only
+./deploy.sh deploy          # the stack only, including the Docker install
+./deploy.sh update          # the fast path: pull and restart  (= --tags deploy,verify)
+./deploy.sh check           # dry run of both (--check --diff)
+```
+
+Anything after the stage passes straight through to `ansible-playbook`:
+
+```bash
+./deploy.sh deploy --limit siem.example.com
+./deploy.sh deploy -e siem_app_url=https://siem.example.com
+./deploy.sh deploy -e @secrets.yml --ask-vault-pass
+./deploy.sh baseline -e baseline_reboot_if_required=true
+SKIP_GALAXY=1 ./deploy.sh   # offline: skip the collection install
+```
+
+The bare-ansible equivalents, if you would rather not use the wrapper:
+
+```bash
+ansible-playbook deploy.yml
+ansible-playbook deploy.yml --tags deploy,verify
+ansible-playbook baseline.yml
+```
+
+## What a deploy actually does
+
+1. Installs Docker Engine, the CLI and the **compose plugin** from Docker's own apt repository. Not `python3-docker`: `docker_compose_v2` drives the `docker compose` CLI on the target rather than the API through the Python SDK.
+2. Copies the *contents* of `../labs/default/` to `/opt/siem-source-tracker/` on the target, preserving modes — `mariadb/init-master/01-init.sh` has to stay executable or the master comes up with no `repl` account.
+3. Templates `.env` there at mode 0600 from `templates/env.j2`.
+4. Brings the stack up with `community.docker.docker_compose_v2`, `pull: always`.
+5. Waits for `http://127.0.0.1/` **on the target** to answer, then prints the URL to open.
+
+## Updating
+
+```bash
+./deploy.sh update
+```
+
+Deploy and update are the same run; `update` only skips the Docker install. There is no migrate step to sequence: the compose file hardcodes `ngmaibulat/usiem-tracker:latest`, and the app applies its own pending schema migrations at every start (FR-47, advisory-lock protected) *before* it serves traffic. `pull: always` on the one compose task is the entire update mechanism.
+
+Rolling the image back is a registry operation, not a playbook one — re-point `latest` at a previous tag (`docker buildx imagetools create -t ...:latest ...:<tag>`), then `./deploy.sh update`. **Rolling the image back does not roll migrations back.**
+
+## Secrets
+
+`vars.yml` is tracked in a public repository and holds none. Every `.env` key is optional and undefined by default, so an unset variable emits no line and the compose file's own `${VAR:-default}` applies.
+
+To set the database passwords, pass them at run time:
+
+```bash
+./deploy.sh deploy -e siem_postgres_password=...
+./deploy.sh deploy -e @secrets.yml --ask-vault-pass   # ansible-vault create secrets.yml
+```
+
+`playbooks/secrets.yml` is already gitignored for the second form.
+
+**Set them before the first deploy, or not at all.** The official MariaDB and Postgres images honour a password only while initialising a *fresh* data volume. Setting one later rewrites `.env` on the host and changes nothing in the database — the old password still works, the new one does not, and the app stops being able to connect the moment something re-reads the URL. Fixing that means `ALTER`ing the accounts by hand as well.
+
+## The baseline playbook
+
+`./deploy.sh baseline` — packages up to date, `unattended-upgrades` on with automatic reboots **off**, `systemd-timesyncd` running, timezone UTC, `LANG`/`EDITOR` in `/etc/environment`, and a prompt with a red hostname so a terminal on this host does not look like a terminal on any other.
+
+It is the slow half, and it never reports zero changes — an `apt dist-upgrade` reports `changed` whenever it upgrades anything, which is correct. When a kernel update leaves a reboot pending, the run says so and does not take it; the stack's `unless-stopped` policy would bring the containers back, but "comes back" is not "came back correctly" and nothing here watches. Take it when the window suits you:
+
+```bash
+./deploy.sh baseline -e baseline_reboot_if_required=true
+```
+
+## What this does not do, on purpose
+
+**It does not back the databases up.** The legacy `../scripts/deploy_app.sh` takes a `pg_dump` before pulling, which reads as a safety net and is not one here: Postgres is the *control* plane, the domain plane is MariaDB, and a dump of one of the two is not a backup of the install. Use the app's own backup UI, which knows about both.
+
+**It does not pin an image version.** The compose file hardcodes `:latest` — see Updating above for what rollback actually means.
+
+**It does not configure the application.** No admin account, no app URL, no SMTP server, no TLS certificate, no forecast target date. All of those live in the database and the connection registry, written by the Initial Configuration Wizard on first boot and edited under `/admin` afterwards. A second place to set them would be a second source of truth.
+
+**It does not reload nginx after the wizard.** The wizard's TLS step writes the certificate and the real nginx config into the shared volumes; nginx does not notice on its own. Once, on the host:
+
+```bash
+cd /opt/siem-source-tracker && docker compose exec nginx nginx -s reload
+```
+
+**It does not manage a firewall, harden SSH, or cap journald.** And it does not deploy the other two labs — those are workstation QA environments for poking at MariaDB replication topologies, and a host can run exactly one stack anyway.
+
+## Things worth knowing before you debug it
+
+**The Compose project name comes from the directory basename.** `labs/default/docker-compose.yml` has no `name:` key, so `/opt/siem-source-tracker` gives the project name `siem-source-tracker` and volumes named `siem-source-tracker_app_data`, … — the same names the legacy scripted deploy produced, which is why `siem_app_dir` defaults to that path. Change the path and an existing install's volumes orphan: the stack comes up healthy, empty, and offering you the wizard. `siem_compose_project` exists to say otherwise. Check before the first run:
+
+```bash
+docker volume ls | grep _app_data
+```
+
+**An empty `.env` is a valid deploy.** `labs/default/example.env` opens with "`--- Required ---` Nothing", and that is literal: the app generates its own `APP_SECRET` on first boot and persists it in the connection registry on the `app_data` volume.
+
+**The readiness check is deliberately loose.** It accepts 200 and any redirect, from `127.0.0.1` on the target. On a fresh host nginx is serving the bootstrap HTTP-only config the app's entrypoint seeds before the wizard has ever run; on a configured one you get a redirect to HTTPS. What it asserts is that nginx and the app are up and talking, not which page came back.
+
+**Readiness is two waits, not one.** First the `app` container reporting `healthy` (120 × 10s), then HTTP answering (120 × 5s). They are split because only the first one is slow — on a fresh host it covers MariaDB initializing an empty volume and then FR-47 applying the schema on both planes, which has been observed at ten minutes — and because a timeout should say which half is stuck rather than only that port 80 never answered. Note that `The stack is up` is itself no longer instant: `labs/default`'s nginx gates on `app: condition: service_healthy`, so compose blocks there before starting the proxy. That buys a loud `dependency failed to start` when the app cannot come up at all.
+
+**Files are copied, not mirrored.** `ansible.builtin.copy`, not `synchronize` — stock `ansible-core`, no second collection. A file *deleted* from `labs/default/` is not deleted on the target. The one exception is `nginx/certs/*.pem`: the lab tree carries reference certs for manual setups that nothing in the stack mounts, so a follow-up task deletes them from the target after the copy — which also cleans up hosts deployed before that task existed.
+
+**`host_key_checking` is left on.** The sibling `mailgw-deploy` playbooks disable it, correctly, for throwaway lab VMs. This host terminates TLS and holds both planes' database passwords. Run `ssh-keyscan` once.

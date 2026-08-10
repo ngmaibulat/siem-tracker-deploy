@@ -1,0 +1,30 @@
+# Copy to inventory.txt and edit. That file is gitignored; this one is the
+# tracked template.
+#
+#   cp inventory.example.txt inventory.txt
+#
+# INI format. The .txt extension is irrelevant: ansible.cfg names inventory.txt
+# directly, and Ansible only sniffs extensions when the inventory is a directory.
+#
+# ONE HOST PER INSTALL. The stack keeps its state in Docker volumes on the host —
+# the connection registry, both database planes, the uploaded binaries — so two
+# hosts in this group are two independent installs, each with its own data, its
+# own certificate and its own wizard to run. This group is a fleet of separate
+# deployments, NOT a cluster, and nothing here replicates anything between them.
+#
+# A host also runs exactly one lab: the stack's nginx binds 80 and 443, which is
+# the only reason there is no lab-per-host variable to set.
+#
+# Note the shape: `host ansible_user=root`, NOT `root@host`.
+#
+# Ansible does not parse user@host in an inventory — the whole string becomes
+# inventory_hostname. SSH still connects, because the host argument reaches ssh
+# intact and ssh parses the @ itself, so this fails silently rather than loudly:
+# the name then leaks into everything built from inventory_hostname, including
+# the URL the playbook prints at the end.
+
+[siem_tracker]
+siem.example.com ansible_user=ubuntu
+
+# ...or a box you reach by address, with a different SSH user and key.
+# siem.example.com ansible_host=192.0.2.10 ansible_user=root ansible_ssh_private_key_file=~/.ssh/id_ed25519

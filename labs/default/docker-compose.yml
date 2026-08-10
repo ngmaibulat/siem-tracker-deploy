@@ -26,7 +26,7 @@
 #
 # Run from this folder — it's the default `docker-compose.yml`, so no -f flag:
 #
-#   cd <repo-root>
+#   cd labs/default
 #   # pull the pinned image (optional — `run`/`up` pull it if missing):
 #   docker compose pull
 #   # bring the stack up — the app applies its own pending schema migrations
@@ -426,14 +426,34 @@ services:
   nginx:
     image: nginx:alpine
     container_name: siem-source-tracker-nginx
+    # service_healthy, not the short `- app`: the short form orders STARTS only,
+    # and nginx resolves the names in its `upstream` block at config-parse time —
+    # it exits rather than retrying. Waiting for health is what keeps that from
+    # happening on a first boot, where MariaDB initialising a fresh volume can
+    # hold the app back by ten minutes. The cost is that `docker compose up` is
+    # now what sits through that wait (playbooks/deploy.yml deliberately passes
+    # no `wait: true` for the same reason), in exchange for a loud "dependency
+    # failed to start" when the app genuinely cannot come up.
     depends_on:
-      - app
-    # Two things before exec'ing nginx:
+      app:
+        condition: service_healthy
+    # Three things before exec'ing nginx:
     #   1. Wait for the app entrypoint to seed the bootstrap config on first
     #      boot: depends_on only orders container STARTS, so nginx could read
     #      the shared volume before app.conf exists and come up with no server
     #      block. The wait is milliseconds in practice.
-    #   2. Replace access.log/error.log with real files. The image ships them as
+    #   2. Wait until `app` actually resolves. nginx resolves the names in an
+    #      `upstream` block once, while parsing the config, and treats a failure
+    #      as fatal — it exits rather than retrying. With `restart:
+    #      unless-stopped` that becomes an exponential-backoff crash loop, so the
+    #      proxy stays down for up to a further ~65s AFTER the dependency finally
+    #      arrives. Worse has been seen in the field: on one deploy nginx was
+    #      still logging `host not found in upstream "app:3000"` six minutes and
+    #      six attempts after the app was up and resolvable from every other
+    #      container, and only `up -d --force-recreate nginx` cleared it. That
+    #      one did not reproduce locally and the cause is not established — but
+    #      it costs nothing to never enter the loop in the first place.
+    #   3. Replace access.log/error.log with real files. The image ships them as
     #      symlinks to /dev/stdout and /dev/stderr, and an EMPTY named volume is
     #      seeded from the image path on first use — symlinks included — so
     #      without this nginx logs to the container's stdout, the volume stays
@@ -448,6 +468,7 @@ services:
       touch /var/log/nginx/access.log /var/log/nginx/error.log;
       chmod 644 /var/log/nginx/access.log /var/log/nginx/error.log;
       while [ ! -f /etc/nginx/conf.d/app.conf ]; do sleep 0.3; done;
+      until getent hosts app >/dev/null 2>&1; do sleep 1; done;
       exec nginx -g "daemon off;"'
     ports:
       - "80:80"
@@ -478,6 +499,18 @@ services:
         target: /var/log/nginx
         volume:
           nocopy: true
+    # Deliberately no `-f`: any HTTP response means nginx is listening and
+    # answering, which is the whole question. The bootstrap config proxies the
+    # app (200/302) while the wizard's config returns 301 on port 80, and a 502
+    # while the app restarts is still a healthy nginx — the app has its own
+    # healthcheck for that. Only a refused connection, the failure this exists
+    # to catch, is unhealthy. curl ships in nginx:alpine.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sS -o /dev/null --max-time 3 http://127.0.0.1/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     restart: unless-stopped
 
 volumes:

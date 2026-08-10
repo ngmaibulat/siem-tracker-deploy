@@ -1,17 +1,20 @@
 # mariadb-multimaster
 
-Manual-QA / exploration lab: the siem-tracker app running against a 2-node MariaDB circular ("multi-master") replication topology using classic binlog/GTID replication — NOT Galera (see [`../mariadb-galera`](../mariadb-galera) for the certification-based multi-master lab). App source lives in the separate `siem-tracker` repo; see the [repo-root README](../README.md) for the full list of labs.
+Manual-QA / exploration lab: the siem-tracker app running against a 2-node MariaDB circular ("multi-master") replication topology using classic binlog/GTID replication — NOT Galera (see [`../mariadb-galera`](../mariadb-galera) for the certification-based multi-master lab). App source lives in the separate `siem-tracker` repo; see the [repo-root README](../../README.md) for the full list of labs.
 
 Mirrors the app repo's `containers/mariadb-multimaster` dev lab exactly in topology, but every service here is a **pulled registry image** (`ngmaibulat/usiem-tracker:latest` for the app) — this lab never builds anything. nginx fronts the app on host 80/443 as the only web entry point (wizard-generated config/TLS, same volume wiring as [`../default`](../default)); no squid here (DB-topology-focused, not fully prod-shaped — see [`../default`](../default)). No MailHog either — real SMTP only, configured via the wizard or `/admin/smtp`; a MinIO service backs the uploaded binaries — rich-text images and the GeoIP `.mmdb` behind enrichment. Every lab's nginx binds 80/443, so only one lab can be up at a time.
 
 ## Deploy
 
 ```bash
-cd mariadb-multimaster
+cd labs/mariadb-multimaster
 cp example.env .env
 docker compose pull
 docker compose up -d
+docker compose ps        # wait for both nodes, the app, and nginx to report healthy
 ```
+
+`up -d` sits on the last step for a while on a first deploy: `nginx` gates on the app being healthy, and the app waits out both MariaDB nodes initializing empty volumes. That is expected — watch it with `docker compose logs -f mariadb-node1 app`. `nginx` reports `healthy` once it is actually serving on 80; if it ever shows `Restarting` instead, recreate it with `docker compose up -d --force-recreate nginx` — see the gotcha in [`../default/README.md`](../default/README.md) for why a plain `restart` is not the thing to reach for.
 
 App: http://localhost — follow the initial configuration wizard on first load (https://localhost works after the wizard's TLS step; apply the generated config with `docker compose exec nginx nginx -s reload`).
 

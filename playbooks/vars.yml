@@ -1,0 +1,184 @@
+---
+# SIEM Source Onboarding Tracker deployment variables.
+#
+# THIS FILE IS NOT THE APPLICATION'S CONFIGURATION. After first boot the
+# connection registry and the database are the configuration source: the Initial
+# Configuration Wizard writes the app URL, the first admin, the SMTP server, the
+# TLS certificate and which plane runs on which provider, and /admin edits them
+# afterwards.
+#
+# What lives here is only what must be known BEFORE the stack can start — the
+# same cut labs/default/example.env makes, for the same reason. Note how short
+# that list is: the lab's own example.env opens with "--- Required --- Nothing",
+# and every key below is optional in exactly the same way.
+
+# --- what gets deployed ----------------------------------------------------
+
+# Which subdirectory of labs/ is shipped. `default` is the only prod-shaped lab
+# — the only one with squid, Meilisearch and a separate control-plane Postgres —
+# and the other two exist to poke at MariaDB replication topologies on a
+# workstation, not to run anything real. Changing this is not supported: nothing
+# below was written with the other two labs' service names in mind.
+siem_lab: default
+
+# Where the lab tree lands on the target.
+#
+# /opt/siem-source-tracker matches scripts/deploy_app.sh and scripts/DEPLOY.md,
+# so a host that was deployed by the legacy scripted path keeps working — same
+# directory, same Compose project name, same volumes. Change it and an existing
+# install's volumes orphan; see siem_compose_project below.
+siem_app_dir: /opt/siem-source-tracker
+
+# The Compose project name — the prefix on every volume, network and container
+# Compose creates.
+#
+# labs/default/docker-compose.yml deliberately has no `name:` key, so Compose
+# derives the project name from the directory basename. Repeating that default
+# here changes nothing about how the stack comes up; it exists so that a host
+# whose volumes were created under some other name can SAY so, instead of
+# silently getting an empty database and a fresh wizard because the prefix moved.
+#
+# Check an existing host before the first run:
+#   docker volume ls | grep _app_data
+siem_compose_project: "{{ siem_app_dir | basename }}"
+
+# --- the stack's .env ------------------------------------------------------
+#
+# Everything in this section is OPTIONAL and every key is undefined by default.
+# templates/env.j2 emits a line only for a variable that `is defined`, so an
+# unset variable produces no line at all and the compose file's own
+# ${VAR:-default} fallback applies — which is the contract example.env
+# describes, preserved rather than re-implemented here.
+#
+# THE PASSWORDS ARE DELIBERATELY ABSENT, not merely commented out for tidiness.
+# This file is tracked in a PUBLIC repository, and it is tracked precisely
+# because it holds no secrets. Pass them at run time instead:
+#
+#   ./deploy.sh deploy -e siem_postgres_password=...
+#   ./deploy.sh deploy -e @secrets.yml --ask-vault-pass
+#
+# .gitignore already excludes playbooks/secrets.yml for the second form.
+#
+# ONE WARNING THAT OUTLIVES EVERY OTHER NOTE HERE: the official MariaDB and
+# Postgres images honour a password only while INITIALISING A FRESH DATA VOLUME.
+# Setting one of these after the first successful deploy changes the .env on the
+# host and changes nothing in the database — the old password still works and
+# the new one does not. Set them before the first run, or ALTER the accounts by
+# hand afterwards as well.
+
+# Public origin used to build invite and password-reset links in outbound mail.
+# Leave undefined (recommended) to let the wizard's own "app URL" step decide —
+# it is also what the summary at the end of a run prints as the address to open.
+# Define it only to pin a restart-stable value.
+# siem_app_url: https://siem.example.com
+
+# Fallback forecast target date (YYYY-MM-DD), used only until something is
+# stored in the database. The wizard has a step for it.
+# siem_target_date: "2026-12-31"
+
+# Control-plane Postgres (user `siem`) and domain-plane MariaDB (root, the app's
+# `siem` user, and the `repl` replication account the two slaves authenticate
+# with). All four fall back to the placeholder values in the compose file, which
+# is defensible only because none of these ports are published — the stack
+# exposes nothing but nginx on 80/443. Set them anyway on anything real.
+#
+# They are interpolated into DB_POSTGRES_URL / DB_MARIADB_URL, so avoid
+# characters that need URL-encoding (@ : / ? # %) or encode them yourself.
+# siem_postgres_password: ...
+# siem_mariadb_root_password: ...
+# siem_mariadb_password: ...
+# siem_mariadb_repl_password: ...
+
+# Shared secret for the cron daily-snapshot endpoint (FR-14). Undefined disables
+# the token path; the in-app ADMIN/MANAGER trigger still works.
+# siem_snapshot_token: ...
+
+# Shared secret between the app and the scheduler service (FR-46). Not required:
+# both routes are reachable only over the internal compose network — nginx blocks
+# /api/scheduler/* on the public listener — so the trust boundary, not the token,
+# is what protects them. Defense in depth, nothing more.
+# siem_scheduler_token: ...
+
+# MinIO root password, backing S3 storage for uploaded binaries: the rich-text
+# editor's pasted images and the GeoIP .mmdb behind enrichment (FR-59).
+# siem_minio_root_password: ...
+
+# Meilisearch master key. Meilisearch runs internal-only and is never published,
+# so it starts fine with no key and enforces no auth. Set this only to turn its
+# own request auth on.
+# siem_meili_master_key: ...
+
+# Maximum request body the app accepts, in bytes. The compose file already sets
+# 200 MB to match nginx's client_max_body_size — adapter-node's own 512 KB
+# default rejects a GeoIP .mmdb upload as a MALFORMED MULTIPART BODY rather than
+# a clean 413, which is a genuinely confusing way to fail. Override only to set a
+# ceiling tighter than nginx's; raising it past 200m does nothing, because nginx
+# rejects the request first.
+# siem_body_size_limit: 209715200
+
+# --- Docker's apt repository ----------------------------------------------
+
+# The suite name used for download.docker.com/linux/ubuntu.
+#
+# A variable rather than the fact used inline, because Docker's repository lags
+# new Ubuntu codenames by weeks or months: on a 26.04 host this may resolve to a
+# suite that has no dists/ entry yet, and apt then fails with a 404 that names
+# the codename but not the reason. Override to the previous LTS suite when that
+# happens — the packages are the same:
+#
+#   ./deploy.sh deploy -e docker_apt_release=noble
+#
+# ansible_facts['distribution_release'], not the top-level
+# ansible_distribution_release: INJECT_FACTS_AS_VARS defaulting to True is
+# deprecated and the top-level copies stop being injected in ansible-core 2.24.
+# The bracketed form is the one that survives, and it works today.
+docker_apt_release: "{{ ansible_facts['distribution_release'] }}"
+
+# ===========================================================================
+# baseline.yml — host hygiene, nothing to do with the tracker itself
+# ===========================================================================
+
+# Packages every box should have. Deliberately short: this is an application
+# host, not a workstation, and every package is attack surface on something that
+# terminates TLS.
+baseline_packages:
+    - ca-certificates
+    - curl
+    - less
+    - vim
+    - htop
+    - jq
+    - rsync
+    - tmux
+
+# `dist` rather than `safe`, because `safe` leaves held-back security updates
+# sitting there. It can pull in kernel updates, which is what
+# baseline_reboot_if_required exists to deal with.
+baseline_apt_upgrade: dist
+
+# OFF by default, and that is the whole point: a reboot takes the stack down,
+# and this playbook does not get to decide when that happens. When a run reports
+# a pending reboot and the window suits you:
+#
+#   ./deploy.sh baseline -e baseline_reboot_if_required=true
+baseline_reboot_if_required: false
+
+# Unattended security upgrades: on. Automatic reboots: off — see the comment on
+# the task that writes 20auto-upgrades.
+baseline_unattended_upgrades: true
+
+# UTC, not local time. The app timestamps snapshots and scheduled reports, and
+# reading those against a host clock in some other zone is its own small tax.
+baseline_timezone: UTC
+
+# Plain KEY=value pairs for /etc/environment.
+# THIS FILE CANNOT SET PS1 — see baseline_ps1 below.
+baseline_environment:
+    LANG: C.UTF-8
+    EDITOR: vim
+
+# The prompt, in bash's PS1 syntax. Ubuntu's default with ONE change: a red
+# hostname, so a terminal on this host does not look like a terminal on any
+# other. Single-quoted on purpose — every \[ \033 escape here is for bash to
+# interpret at prompt time, not for YAML or Jinja to touch.
+baseline_ps1: '${debian_chroot:+($debian_chroot)}\[\033[01;32m\]\u@\[\033[01;31m\]\h\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\$ '
