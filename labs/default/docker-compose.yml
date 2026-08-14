@@ -215,10 +215,20 @@ services:
     # Pre-create the log files world-readable: squid's own 0640 would hide
     # them from the app container reading the shared volume. Must replace the
     # image ENTRYPOINT (which would pass these args to squid).
+    #
+    # `rm -f /run/squid.pid` is not housekeeping — without it a RESTARTED
+    # container (host reboot, `docker restart`, the restart policy) can never
+    # start squid again. `-N` keeps squid in the foreground, so it is PID 1 and
+    # writes "1" into its PID file; that file lives in the container's writable
+    # layer, which a restart REUSES. The next squid — also PID 1 — reads the
+    # stale file, checks whether PID 1 is alive, finds itself, and exits with
+    # `FATAL: Squid is already running`. It then fails identically forever.
+    # Seen on prod 2026-08-14: 418 restarts, ~7h with all outbound HTTP dead.
     entrypoint:
       - sh
       - -c
       - >-
+        rm -f /run/squid.pid &&
         touch /var/log/squid/access.log /var/log/squid/cache.log &&
         chown -R proxy:proxy /var/log/squid && chmod 755 /var/log/squid &&
         chmod 644 /var/log/squid/*.log &&
@@ -226,6 +236,17 @@ services:
     volumes:
       - ./squid/squid.conf:/etc/squid/squid.conf:ro
       - squid_logs:/var/log/squid
+    # Deliberately NO healthcheck. A TCP probe of 3128 works (bash's /dev/tcp is
+    # the only tool the image has — no squidclient, nc, curl or wget), but squid
+    # logs every probe as `NONE_NONE/000 error:transaction-end-before-headers`,
+    # and an `access_log … !acl` filter cannot suppress it: the ACL is evaluated
+    # against a transaction that never sent a request, so `src` does not match
+    # and the negation passes. At a 30s interval that is ~2,880 lines a day in a
+    # log whose entire purpose (FR-32) is realistic egress samples, and which
+    # never rotates here (logfile_rotate 0 on a named volume). The crash-loop
+    # this would have caught is already plain in `docker compose ps` as
+    # "Restarting", and /admin/egress now answers the same question from inside
+    # the app, where an operator is actually looking.
     restart: unless-stopped
 
   # Search engine: full-text search over source comments and feature requests
