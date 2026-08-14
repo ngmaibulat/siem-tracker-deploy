@@ -205,6 +205,40 @@
             state: present
             pull: always
             remove_orphans: true
+        register: siem_compose
+        tags: [deploy]
+
+      # The task above replaces the `app` container whenever the image moved,
+      # and the replacement comes back on a NEW IP. nginx resolved the name in
+      # its `upstream` block once, at config-parse time, and never re-queries
+      # Docker's DNS — and compose does not cascade recreation to dependents, so
+      # the proxy is left running, pointing at a container that no longer
+      # exists. That is a 502 on every request which does not clear on its own,
+      # and which neither wait below can see (the port-80 probe is satisfied by
+      # nginx's own redirect, and the container healthcheck deliberately treats
+      # a 502 as a healthy proxy). It cost a real update on this stack.
+      #
+      # The nginx service's own watcher closes this within 15s without any help
+      # from here — see the `command:` in labs/default/docker-compose.yml — so
+      # this task is about determinism, not rescue: the deploy should not hand
+      # back a host that is still 502ing for the next quarter of a minute.
+      #
+      # Placed here rather than in post_tasks because the task above already
+      # blocked on nginx's `depends_on: app: condition: service_healthy`, so the
+      # app is healthy and resolvable by the time this runs. `restart` (not
+      # recreate) is enough: it re-execs nginx, which re-parses the config and
+      # so re-resolves the upstream.
+      #
+      # The `when` keeps an unchanged run from bouncing the proxy for nothing,
+      # and makes a `--tags verify` run — where this variable is never
+      # registered — skip it rather than fail on an undefined variable.
+      - name: nginx re-resolves the app upstream
+        community.docker.docker_compose_v2:
+            project_src: "{{ siem_app_dir }}"
+            project_name: "{{ siem_compose_project }}"
+            services: [nginx]
+            state: restarted
+        when: siem_compose.changed | default(false)
         tags: [deploy]
 
   post_tasks:
@@ -269,6 +303,72 @@
         changed_when: false
         tags: [verify]
 
+      # The probe above cannot see a broken proxy, and that is worth saying
+      # plainly: on a TLS-configured install the wizard's port-80 server block
+      # answers that 301 ITSELF, without ever touching the upstream. So it
+      # passes — green deploy, reported URL and all — while every real request
+      # on 443 comes back 502. That happened on an update here: the app
+      # container was replaced, nginx went on proxying to its old IP, and
+      # nothing in this playbook noticed.
+      #
+      # This probe goes through the proxy to the app, which is the thing the
+      # deploy is actually claiming works. `validate_certs: false` because it is
+      # a loopback request against a certificate issued for the public name.
+      #
+      # status -1 is what uri reports for a refused connection (verified, not
+      # assumed): nothing is listening on 443 because the wizard has not issued
+      # a certificate yet. That is a perfectly good state for a fresh host, so
+      # it passes on the first attempt — this task must never turn "not
+      # configured yet" into a failed deploy. A 5xx is the one failure it exists
+      # to catch; it retries for two minutes and then the task below calls it,
+      # since `failed_when: false` is what keeps the retry budget from failing
+      # the run on its own terms.
+      #
+      # That `failed_when: false` also swallows a module failure, which returns
+      # no `status` key at all — so the gate below fails on a missing status as
+      # well as on a 5xx, rather than reading "the probe could not run" as "the
+      # proxy is fine".
+      - name: Wait for the proxy to reach the app over TLS
+        ansible.builtin.uri:
+            url: https://127.0.0.1/
+            validate_certs: false
+            follow_redirects: none
+            status_code: [200, 301, 302, 303, 307, 308]
+        register: siem_tls_health
+        until: siem_tls_health.status | default(-1) < 500
+        retries: 24
+        delay: 5
+        failed_when: false
+        changed_when: false
+        tags: [verify]
+
+      - name: The proxy is not answering 5xx on 443
+        ansible.builtin.fail:
+            msg:
+                - "The TLS probe returned {{ siem_tls_health.status | default('no status at all') }}"
+                - "for https://127.0.0.1/ after two minutes."
+                - ""
+                - "On a 5xx the usual cause is a stale upstream address: the app"
+                - "container was replaced and nginx is still proxying to the IP it"
+                - "resolved at config-parse time. On the host:"
+                - "  cd {{ siem_app_dir }} && docker compose restart nginx"
+                - "If that fixes it, the restart task in this playbook did not run"
+                - "or did not take — check whether the run reported it skipped."
+                - ""
+                - "With no status the probe itself could not run, which says"
+                - "nothing about the proxy either way — check the task output"
+                - "above before trusting or distrusting this stack."
+        # The `skipped` guard is not defensive noise: `uri` does not support
+        # check mode, so under `deploy.sh check` the probe above is skipped and
+        # registers {skipped, msg, changed} with no status key — which the rest
+        # of this condition would otherwise read as "the probe could not run"
+        # and fail a --check run that asserted nothing.
+        when: >
+            not (siem_tls_health.skipped | default(false))
+            and (siem_tls_health.status is not defined
+            or siem_tls_health.status >= 500)
+        tags: [verify]
+
       # Worth calling out because schema changes ride along with the image and
       # environment changes do NOT — see ../upgrade.md. A run that also moved the
       # compose file is the run where a new or changed variable landed, and the
@@ -306,9 +406,8 @@
                 - ""
                 - "The wizard's TLS step writes cert.pem + key.pem into the"
                 - "proxy_certs volume and the real nginx config into proxy_conf."
-                - "nginx does not pick them up on its own — once the wizard is"
-                - "done, on the host:"
-                - "  cd {{ siem_app_dir }} && docker compose exec nginx nginx -s reload"
+                - "nginx adopts both on its own within 15s — nothing to run by"
+                - "hand, and nothing to redo when the certificate renews."
                 - ""
                 - "On an EXISTING install this was an update: the app migrated"
                 - "its own schema at startup, before serving traffic. Nothing"

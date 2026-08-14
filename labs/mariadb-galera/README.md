@@ -26,7 +26,9 @@ The app applies its own pending migrations at startup (FR-47) once it can reach 
 
 `up -d` blocks on `nginx` until the app is healthy, so on a first deploy it sits there through the whole cluster bootstrap. `nginx` reports `healthy` once it is actually serving on 80; if it ever shows `Restarting` instead, recreate it with `docker compose up -d --force-recreate nginx` — see the gotcha in [`../default/README.md`](../default/README.md) for why a plain `restart` is not the thing to reach for.
 
-App: http://localhost (first load goes to the setup wizard; https://localhost works after the wizard's TLS step — apply the generated config with `docker compose exec nginx nginx -s reload`).
+App: http://localhost (first load goes to the setup wizard; https://localhost works within 15s of the wizard's TLS step — nginx watches the shared volumes and reloads itself, no manual `nginx -s reload`).
+
+That same watcher also tracks the address `app` resolves to, which is what keeps a recreated app container from stranding the proxy on a permanent 502 — see the gotcha in [`../default/README.md`](../default/README.md).
 
 ## Verify the cluster
 

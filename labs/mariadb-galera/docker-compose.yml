@@ -311,9 +311,8 @@ services:
   # Reverse proxy, mirroring ../default: the ONLY web entry point (the app
   # publishes no ports). Serves the entrypoint-seeded bootstrap HTTP config
   # until the setup wizard generates the real one (+ TLS) into the shared
-  # volumes; after the wizard, apply the new config with:
-  #
-  #   docker compose exec nginx nginx -s reload
+  # volumes; the watcher in its `command:` picks that up within 15s, so no
+  # manual `nginx -s reload` is needed after the wizard.
   #
   # NOTE: every lab's nginx binds host 80/443, so only one lab (default
   # included) can be up at a time.
@@ -346,10 +345,13 @@ services:
     # /admin/logs tails a 0-byte file forever. `nocopy` on the mount below stops
     # the seeding for new volumes; the rm repairs already-seeded ones. 0644 keeps
     # them readable for the app container's non-root user.
-    # The trailing background loop reloads nginx when app.conf or the cert pair
-    # changes — the app writes both but cannot signal this container, so without
-    # it a renewed certificate is never served. Rationale and the `nginx -t`
-    # guard are documented in labs/default/docker-compose.yml.
+    # The trailing background loop reloads nginx when app.conf, the cert pair,
+    # or the address `app` resolves to changes. The app writes the first two but
+    # cannot signal this container, so without it a renewed certificate is never
+    # served; the address is watched because nginx resolves an `upstream` name
+    # once, at parse time, and a recreated app container comes back on a new IP —
+    # a 502 that would otherwise never clear. Rationale and the `nginx -t` guard
+    # are documented in labs/default/docker-compose.yml.
     command: >
       sh -c 'rm -f /var/log/nginx/access.log /var/log/nginx/error.log;
       touch /var/log/nginx/access.log /var/log/nginx/error.log;
@@ -357,7 +359,7 @@ services:
       while [ ! -f /etc/nginx/conf.d/app.conf ]; do sleep 0.3; done;
       until getent hosts app >/dev/null 2>&1; do sleep 1; done;
       ( last=""; while :; do
-      sum=$$(cat /etc/nginx/conf.d/app.conf /etc/nginx/certs/cert.pem /etc/nginx/certs/key.pem 2>/dev/null | md5sum);
+      sum=$$({ getent hosts app; cat /etc/nginx/conf.d/app.conf /etc/nginx/certs/cert.pem /etc/nginx/certs/key.pem; } 2>/dev/null | md5sum);
       if [ "$$sum" != "$$last" ] && nginx -t >/dev/null 2>&1; then
       if [ -z "$$last" ] || nginx -s reload; then last="$$sum"; fi; fi;
       sleep 15; done ) &

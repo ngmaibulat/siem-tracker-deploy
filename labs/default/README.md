@@ -46,16 +46,18 @@ The same two compose commands are also the update procedure — re-run them to r
 - **`POSTGRES_DB` doesn't retrofit an existing volume.** The `postgres` service's `POSTGRES_DB` points at `siem_source_tracker`. That env var is only honored on a *fresh* `postgres_data` volume — on an already-initialized one it has no effect; a volume from an older release is still there under the old `siem_source_tracker_control` name. Start from a fresh volume, or rename the DB by hand (`ALTER DATABASE ... RENAME TO ...`).
 - **MariaDB replication is async, not synchronous** — a slave can briefly lag the master. This only matters if you're inspecting slave state directly (`SHOW SLAVE STATUS`) right after a write.
 - **Nothing answering on 80/443? Check `docker compose ps` before anything else.** nginx resolves `app` once, at config-parse time, and exits if it cannot — which used to turn a slow database init into a crash loop that kept the proxy down for up to a further ~65s of restart backoff after the app was ready, and on one deploy did not clear on its own at all. nginx now waits for the name to resolve instead of starting into that, and carries a healthcheck so the state is visible without reading `docker compose logs nginx`. If you ever do find it `Restarting`, `docker compose up -d --force-recreate nginx` is the reliable fix.
+- **A 502 on every request right after an update is a stale upstream address.** Same root cause as the gotcha above, different trigger. nginx resolves `app` once, at config-parse time, and never re-queries Docker's DNS — so when `docker compose up -d` replaces the app container (an image update, say), the app comes back on a new IP and nginx goes on proxying to the dead one. It is not negative caching and it does not time out; before this was handled it stayed 502 until someone restarted nginx by hand. The watcher in nginx's `command:` now has `getent hosts app` in the checksum it reloads on, so this clears itself within 15s, and `playbooks/deploy.yml` restarts nginx outright after a changed run so the Ansible path never waits at all. If you somehow hit it again, `docker compose restart nginx` is the fix — and note that neither the nginx healthcheck nor a plain `curl http://localhost/` will show you the problem, because port 80 answers the wizard's redirect without ever touching the upstream. Check `curl -k -o /dev/null -w '%{http_code}\n' https://localhost/`.
 
 ## TLS
 
-Certificates are **not** taken from files in this repo: the wizard's TLS step writes `cert.pem` + `key.pem` into the `proxy_certs` volume shared with nginx (on first boot the app seeds a bootstrap HTTP-only config so the wizard is reachable on port 80 before any cert exists). To use an existing certificate instead, copy it into the running `app` container and reload nginx:
+Certificates are **not** taken from files in this repo: the wizard's TLS step writes `cert.pem` + `key.pem` into the `proxy_certs` volume shared with nginx (on first boot the app seeds a bootstrap HTTP-only config so the wizard is reachable on port 80 before any cert exists). To use an existing certificate instead, copy it into the running `app` container:
 
 ```bash
 docker compose cp your-fullchain.pem app:/app/tls/cert.pem
 docker compose cp your-privkey.pem  app:/app/tls/key.pem
-docker compose exec nginx nginx -s reload
 ```
+
+nginx adopts it within 15s on its own — no `nginx -s reload` needed. A watcher in its `command:` checksums `app.conf`, the cert pair, and the address `app` resolves to, and reloads on any change, guarded by `nginx -t` so a file caught mid-write is never adopted.
 
 There is no cert directory in this lab and nothing bind-mounts one: the wizard is the only way certificates reach nginx. For a quick local look before you have a certificate, plain HTTP on port 80 is the intended path — the bootstrap config serves the app there.
 

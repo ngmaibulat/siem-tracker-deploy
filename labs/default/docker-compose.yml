@@ -20,9 +20,10 @@
 # and /app/tls (proxy_certs); nginx reads the same volumes at /etc/nginx/conf.d
 # and /etc/nginx/certs. On first boot the app's entrypoint seeds a bootstrap
 # HTTP-only config so the wizard is reachable on port 80 before any certificate
-# exists; once the wizard has generated the real config + cert, apply them with:
-#
-#   docker compose exec nginx nginx -s reload
+# exists; once the wizard has generated the real config + cert, nginx adopts
+# them on its own within 15s — a watcher in its `command:` checksums the config,
+# the cert pair, and the address `app` resolves to, and reloads on any change.
+# Nothing here needs a manual `nginx -s reload` any more.
 #
 # Run from this folder — it's the default `docker-compose.yml`, so no -f flag:
 #
@@ -485,8 +486,9 @@ services:
     #      seeding for new volumes; the rm repairs volumes already seeded by an
     #      earlier deploy. 0644 keeps them readable for the app container's
     #      non-root user, same reasoning as the squid service above.
-    #   4. Watch app.conf and the cert pair, and reload when either changes.
-    #      The app writes both (setup wizard, /admin/tls, and the daily
+    #   4. Watch app.conf, the cert pair, and the address `app` resolves to,
+    #      and reload when any of them changes.
+    #      The app writes the first two (setup wizard, /admin/tls, and the daily
     #      `tls-renew` job) into volumes shared with this container, but it has
     #      no way to signal nginx — which kept its loaded config and its
     #      in-memory copy of the certificate until a human ran `nginx -s
@@ -495,11 +497,27 @@ services:
     #      listened on 443, and it read as "Let's Encrypt didn't work". Left
     #      alone it would have repeated every 90 days, since a renewed
     #      certificate sits unused until a reload.
+    #      `getent hosts app` is in the checksum for the same reason the files
+    #      are: the resolved upstream ADDRESS is part of the loaded config, not
+    #      just the file that names it. nginx resolves an `upstream` name once,
+    #      at config-parse time, and never re-queries Docker's DNS — so when
+    #      `docker compose up -d` replaces the app container (an image update,
+    #      say) the app comes back on a NEW IP and nginx goes on proxying to the
+    #      dead one. That is a 502 that never clears: nothing here writes
+    #      app.conf, so before this the checksum never moved and no reload ever
+    #      fired. It cost a real deploy, and only restarting nginx by hand fixed
+    #      it. playbooks/deploy.yml restarts nginx outright after a changed
+    #      compose run so the Ansible path never waits; this loop is what covers
+    #      a plain `docker compose up -d`, and closes it within 15s.
     #      Guarded by `nginx -t`, so a config caught mid-write can never take
     #      the proxy down — it is simply not adopted, and the next tick retries.
-    #      `last` only advances on a successful reload for the same reason. The
-    #      first pass adopts the checksum without reloading: nginx is starting
-    #      with that exact config. `$$` escapes compose's own interpolation.
+    #      That guard is also what makes the address safe to watch: while the
+    #      app is between containers the name does not resolve, `nginx -t` fails
+    #      with `host not found in upstream`, and nothing is adopted until it is
+    #      back. `last` only advances on a successful reload for the same
+    #      reason. The first pass adopts the checksum without reloading: nginx
+    #      is starting with that exact config, against that exact address.
+    #      `$$` escapes compose's own interpolation.
     command: >
       sh -c 'rm -f /var/log/nginx/access.log /var/log/nginx/error.log;
       touch /var/log/nginx/access.log /var/log/nginx/error.log;
@@ -507,7 +525,7 @@ services:
       while [ ! -f /etc/nginx/conf.d/app.conf ]; do sleep 0.3; done;
       until getent hosts app >/dev/null 2>&1; do sleep 1; done;
       ( last=""; while :; do
-      sum=$$(cat /etc/nginx/conf.d/app.conf /etc/nginx/certs/cert.pem /etc/nginx/certs/key.pem 2>/dev/null | md5sum);
+      sum=$$({ getent hosts app; cat /etc/nginx/conf.d/app.conf /etc/nginx/certs/cert.pem /etc/nginx/certs/key.pem; } 2>/dev/null | md5sum);
       if [ "$$sum" != "$$last" ] && nginx -t >/dev/null 2>&1; then
       if [ -z "$$last" ] || nginx -s reload; then last="$$sum"; fi; fi;
       sleep 15; done ) &
