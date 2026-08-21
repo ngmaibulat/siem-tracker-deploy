@@ -19,3 +19,16 @@ playbooks/inventory.txt
 # grind against, and vars.yml holds no secrets precisely so this never has to
 # be committed.
 playbooks/secrets.yml
+
+# --- backups (FR-95) ---
+#
+# Where ./deploy.sh backups fetches the host's full archives to. Excluded for a
+# stronger reason than size: an archive contains the control-plane dump
+# (password hashes, TOTP secrets, SMTP passwords) AND registry.sqlite, which
+# holds the key that decrypts them. Committing one publishes the installation.
+# The default destination lives here for convenience; point
+# `-e siem_backup_dest=...` at proper storage if you have it.
+backups/
+
+# The prod stack's own bind mount, if this repo is ever checked out ON a host.
+labs/*/backups/

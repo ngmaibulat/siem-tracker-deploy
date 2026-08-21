@@ -1,0 +1,153 @@
+---
+# Pull the SIEM tracker's full backup archives off the host onto this machine.
+#
+#   ./deploy.sh backups
+#   ansible-playbook fetch-backups.yml
+#   ansible-playbook fetch-backups.yml -e siem_backup_dest=/mnt/vault/siem
+#
+# The app makes the archives (FR-95): both database planes, the connection
+# registry and every uploaded object, as one tar.gz written at 03:00 and on
+# demand from /admin/backups. This playbook is only the transport — it copies
+# them here and checks they arrived intact.
+#
+# ⚠ WHAT YOU ARE COPYING. Each archive contains the control-plane dump (password
+# hashes, TOTP secrets, SMTP passwords) AND registry.sqlite, which holds the key
+# those are encrypted with. An archive is not "a database export you can email
+# someone"; it is the installation. The destination is gitignored for that
+# reason, and it should live somewhere you would keep a password.
+#
+# IT NEVER DELETES ANYTHING ON THE HOST. Retention is the app's job (14 days,
+# swept only after a run that succeeded), so a bad fetch here — a full disk, a
+# dropped link, a typo in the destination — cannot destroy the only copy. If you
+# want the host emptied, do it by hand, deliberately, after checking what landed.
+- name: Fetch SIEM tracker backups
+  hosts: siem_tracker
+  become: true
+  # Nothing here reads a fact, and a fetch should not need a Python interpreter
+  # discovery round trip on a box that might be mid-restore.
+  gather_facts: false
+  vars_files:
+      - vars.yml
+  vars:
+      # One directory per host: the inventory is a fleet of independent installs
+      # (see inventory.example.txt), not a cluster, so two hosts' archives must
+      # never land on top of each other.
+      siem_backup_dest: "{{ playbook_dir }}/../backups/{{ inventory_hostname }}"
+
+  tasks:
+      # STAT FIRST, and do not fold this into the find below. `find` on a path
+      # that does not exist does NOT fail — it emits a warning, returns an empty
+      # list, and reports success. So a host that never got FR-95 would sail
+      # through and be told "no archives yet", which is a different and much more
+      # misleading statement than "this host cannot make archives at all".
+      - name: Check the host has a backups directory
+        ansible.builtin.stat:
+            path: "{{ siem_app_dir }}/backups"
+        register: siem_backup_dir
+
+      - name: The host must have a backups directory
+        ansible.builtin.assert:
+            that:
+                - siem_backup_dir.stat.exists
+                - siem_backup_dir.stat.isdir
+            fail_msg: >-
+                {{ siem_app_dir }}/backups does not exist on {{ inventory_hostname }}.
+                Deploy a build with FR-95 and run ./deploy.sh deploy first — that
+                is what creates the directory the app writes archives into.
+            quiet: true
+
+      - name: Look for archives on the host
+        ansible.builtin.find:
+            paths: "{{ siem_app_dir }}/backups"
+            patterns:
+                - "siem-backup-*.tar.gz"
+                - "siem-backup-*.tar.gz.sha256"
+            file_type: file
+        register: siem_found
+        # A read-only survey; saying so keeps --check runs honest and stops this
+        # play from ever reporting a change it did not make.
+        changed_when: false
+
+      - name: Report what is on the host
+        ansible.builtin.debug:
+            msg: >-
+                {{ siem_found.files | length }} file(s) on {{ inventory_hostname }},
+                {{ (siem_found.files | map(attribute='size') | sum / 1048576) | round(1) }} MB total
+        when: siem_found.files | length > 0
+
+      - name: Nothing to fetch
+        ansible.builtin.debug:
+            msg: >-
+                No archives yet on {{ inventory_hostname }}. The scheduled run is
+                at 03:00 in the app's timezone; check /admin/scheduler if it has
+                been longer than a day.
+        when: siem_found.files | length == 0
+
+      - name: The local destination
+        ansible.builtin.file:
+            path: "{{ siem_backup_dest }}"
+            state: directory
+            # 0700: see the header. This directory holds credentials.
+            mode: "0700"
+        delegate_to: localhost
+        # Writing into the operator's own home, not the target's system dirs.
+        become: false
+        run_once: true
+
+      # `flat: yes` keeps the basename instead of building
+      # dest/host/path/to/file, so the local tree mirrors the host's backups
+      # directory rather than re-encoding its absolute path.
+      #
+      # `validate_checksum: yes` is ansible's own transfer check. It is not the
+      # same as the .sha256 verification below and does not replace it: this one
+      # proves the bytes ansible read match the bytes it wrote, while the sidecar
+      # proves they match what the app hashed when it built the archive. A file
+      # already present locally with a matching checksum is skipped, which is
+      # what makes re-running this cheap.
+      - name: Fetch the archives
+        ansible.builtin.fetch:
+            src: "{{ item.path }}"
+            dest: "{{ siem_backup_dest }}/"
+            flat: true
+            validate_checksum: true
+        loop: "{{ siem_found.files }}"
+        loop_control:
+            label: "{{ item.path | basename }}"
+
+      # `fetch` does not carry a mode across, so the files land at whatever the
+      # local umask gives them — 0644 on a stock host. The 0700 directory above
+      # already keeps other users out, but these are credentials and this is one
+      # `chmod` away from not depending on that: a directory mode is easy to
+      # loosen later by moving or copying the tree, a file mode travels with the
+      # file.
+      - name: Keep the fetched archives private
+        ansible.builtin.file:
+            path: "{{ siem_backup_dest }}/{{ item.path | basename }}"
+            mode: "0600"
+        loop: "{{ siem_found.files }}"
+        loop_control:
+            label: "{{ item.path | basename }}"
+        delegate_to: localhost
+        become: false
+
+      # The real verification, and the reason the sidecars are fetched at all.
+      # `sha256sum -c` reads the filename out of the sidecar, so it must run with
+      # the destination as its working directory.
+      - name: Verify the fetched archives against their checksums
+        ansible.builtin.command:
+            cmd: "sha256sum -c {{ item.path | basename }}"
+            chdir: "{{ siem_backup_dest }}"
+        loop: "{{ siem_found.files | selectattr('path', 'search', '\\.sha256$') | list }}"
+        loop_control:
+            label: "{{ item.path | basename }}"
+        delegate_to: localhost
+        become: false
+        changed_when: false
+
+      - name: Where they landed
+        ansible.builtin.debug:
+            msg: >-
+                {{ inventory_hostname }}: verified into {{ siem_backup_dest }}.
+                Nothing was removed from the host — the app prunes its own
+                archives after 14 days.
+        when: siem_found.files | length > 0

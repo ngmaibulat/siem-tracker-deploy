@@ -98,9 +98,35 @@ It is the slow half, and it never reports zero changes — an `apt dist-upgrade`
 ./deploy.sh baseline -e baseline_reboot_if_required=true
 ```
 
+## Backups
+
+The application makes them; this playbook only fetches them.
+
+Every night at 03:00 (the app's timezone, editable at `/admin/scheduler`) the app writes one archive to `/opt/siem-source-tracker/backups/`:
+
+```
+siem-backup-20260822T030014Z.tar.gz
+siem-backup-20260822T030014Z.tar.gz.sha256
+```
+
+Inside it: a dump of **both** database planes — whichever engine each one is on, read from the connection registry rather than assumed — the registry itself, and every uploaded object from S3/MinIO. An admin can also start one from `/admin/backups`, and every run mails a report to every admin. Archives older than 14 days are removed by the app after a run that succeeded.
+
+Pull them onto this machine:
+
+```bash
+./deploy.sh backups                                    # → ../backups/<host>/
+./deploy.sh backups -e siem_backup_dest=/mnt/vault/siem
+```
+
+It fetches archives and sidecars, then verifies each one locally with `sha256sum -c`. Re-running is cheap: a file that already matches is skipped. **It never deletes anything on the host** — retention is the app's job, so a failed fetch cannot destroy the only copy.
+
+> ⚠ **An archive is a credential, not a data export.** It contains the control-plane dump (password hashes, TOTP secrets, SMTP passwords) *and* `registry.sqlite`, which holds the key those are encrypted with. Whoever has the file has the installation. The host directory is `0700` owned by uid 1000, the fetch destination is `0700` and gitignored, and neither belongs on a share or in a mail attachment. This is a different artifact from the "DB backup" download higher up the same admin page, which is deliberately safe to hand around.
+
+Restoring is a manual procedure today — see the app repo's `docs/fr/FR-95.md`. Having backups is not the same as having tested restores; rehearse one somewhere that is not production.
+
 ## What this does not do, on purpose
 
-**It does not back the databases up.** The legacy `../scripts/deploy_app.sh` takes a `pg_dump` before pulling, which reads as a safety net and is not one here: Postgres is the *control* plane, the domain plane is MariaDB, and a dump of one of the two is not a backup of the install. Use the app's own backup UI, which knows about both.
+**It does not take a backup before deploying.** The legacy `../scripts/deploy_app.sh` takes a `pg_dump` before pulling, which reads as a safety net and is not one: Postgres is the *control* plane, the domain plane is MariaDB, and a dump of one of the two is not a backup of the install. What replaced it is the app's own nightly full backup (FR-95) plus `./deploy.sh backups` — see Backups below. A deploy does not trigger one, deliberately: the useful backup is last night's, taken from a quiet system, not one raced against the pull.
 
 **It does not pin an image version.** The compose file hardcodes `:latest` — see Updating above for what rollback actually means.
 

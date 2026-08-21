@@ -17,6 +17,7 @@ stages:
   baseline   host hygiene only: packages, time, locale, prompt
   deploy     deploy or update the stack, including Docker itself
   update     the fast path: pull and restart, skip the Docker install
+  backups    fetch the host's full backup archives into ../backups/<host>/
   check      dry run of both playbooks (--check --diff)
 
 Anything after the stage is passed straight through to ansible-playbook, so the
@@ -24,6 +25,7 @@ usual flags work:
 
   ./deploy.sh deploy --limit siem.example.com
   ./deploy.sh update -v
+  ./deploy.sh backups -e siem_backup_dest=/mnt/vault/siem
   ./deploy.sh baseline -e baseline_reboot_if_required=true
   ./deploy.sh deploy -e siem_app_url=https://siem.example.com
   ./deploy.sh deploy -e @secrets.yml --ask-vault-pass
@@ -51,7 +53,7 @@ require() {
 STAGE=all
 if [ $# -gt 0 ]; then
     case "$1" in
-        all | baseline | deploy | update | check)
+        all | baseline | deploy | update | backups | check)
             STAGE=$1
             shift
             ;;
@@ -93,6 +95,10 @@ case "$STAGE" in
     baseline) run baseline.yml "$@" ;;
     deploy) run deploy.yml "$@" ;;
     update) run deploy.yml --tags deploy,verify "$@" ;;
+    # Deliberately NOT part of `all`: fetching copies credentials onto this
+    # machine, which should be something you asked for, not something a deploy
+    # does on the way past.
+    backups) run fetch-backups.yml "$@" ;;
     check)
         run baseline.yml --check --diff "$@"
         run deploy.yml --check --diff "$@"

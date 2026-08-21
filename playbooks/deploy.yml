@@ -131,6 +131,28 @@
             mode: "0755"
         tags: [deploy]
 
+      # FR-95. The full-backup archives land here through a bind mount, so the
+      # directory has to exist before the app starts and has to be writable by
+      # the container's unprivileged user.
+      #
+      # 1000:1000, not root: the app image runs as `node` (uid 1000), and Docker
+      # does not chown a bind mount the way it seeds a fresh named volume — a
+      # root-owned directory here means the 03:00 job fails on EACCES every
+      # night with nothing else wrong.
+      #
+      # 0700 because of what ends up in it. Each archive contains the control
+      # plane (password hashes, TOTP secrets, SMTP passwords) AND
+      # registry.sqlite, which holds the key those are encrypted with. Anyone who
+      # can read this directory owns the installation.
+      - name: The backups directory
+        ansible.builtin.file:
+            path: "{{ siem_app_dir }}/backups"
+            state: directory
+            owner: "1000"
+            group: "1000"
+            mode: "0700"
+        tags: [deploy]
+
       # The lab's CONTENTS, not the directory: the trailing slash on src is what
       # puts docker-compose.yml at the root of siem_app_dir rather than in a
       # `default/` subdirectory under it — which would change the Compose project

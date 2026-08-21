@@ -403,11 +403,23 @@ services:
       # one), so this is the app's half of the same ceiling.
       BODY_SIZE_LIMIT: ${BODY_SIZE_LIMIT:-209715200}
     volumes:
-      # Connection registry (SQLite with AES-encrypted DB creds, FR-31) and
-      # backups must survive container recreation, otherwise in-app DB switching
-      # and uploaded backups are lost on every deploy.
+      # Connection registry (SQLite with AES-encrypted DB creds, FR-31) must
+      # survive container recreation, otherwise in-app DB switching is lost on
+      # every deploy.
       - app_data:/app/data
-      - app_backups:/app/backups
+      # FR-95: full backups go to a HOST BIND MOUNT, not the named volume this
+      # used to be. The whole point of an archive is that it leaves the machine,
+      # and the playbook that fetches it (playbooks/fetch-backups.yml) runs an
+      # ordinary find/fetch over a path — a named volume would bury the files
+      # under /var/lib/docker/volumes/<project>_app_backups/_data, which is an
+      # internal Docker detail no deploy tooling should be reaching into.
+      #
+      # deploy.yml creates this directory 0700 owned by uid 1000, because the app
+      # container runs as the unprivileged `node` user and cannot write into a
+      # root-owned bind mount. 0700 rather than 0755 because of what is in it:
+      # the archive carries the control-plane dump AND the registry key that
+      # decrypts it.
+      - ./backups:/app/backups
       # Shared with nginx (see header). Deliberately OUTSIDE /app/data so the
       # registry (secrets) is never on a volume the nginx container mounts.
       - proxy_conf:/app/nginx
@@ -582,7 +594,9 @@ volumes:
   meili_data:
   minio_data:
   app_data:
-  app_backups:
+  # app_backups is gone as of FR-95 — the archives are a host bind mount now
+  # (see the app service). An existing install keeps the orphaned volume until
+  # `docker volume rm <project>_app_backups`; nothing reads it.
   # app ⇄ nginx shared: generated config (app.conf) and TLS cert/key.
   proxy_conf:
   proxy_certs:
