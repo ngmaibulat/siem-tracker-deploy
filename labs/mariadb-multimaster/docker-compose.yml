@@ -123,7 +123,11 @@ services:
   # on the compose network as minio:9000, never published. The app
   # auto-creates the bucket on first upload — no mc init sidecar.
   minio:
-    image: minio/minio:latest
+    # minio/minio is gone from Docker Hub and quay.io (upstream stopped publishing
+    # community images). pgsty/minio is the maintained community fork: same
+    # entrypoint, env vars, /data layout and bundled `mc`, so it is a drop-in.
+    # Pinned, not :latest — it is a third party's build; bump deliberately.
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
     container_name: siem-tracker-multimaster-minio
     command: server /data
     environment:

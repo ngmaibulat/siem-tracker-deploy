@@ -1,6 +1,6 @@
 # siem-tracker-deploy
 
-Production / manual-QA deployment stack for **SIEM Source Onboarding Tracker** (app source lives in the separate `siem-tracker` repo). Organized as several independent **labs**, mirroring the app repo's `containers/` directory — each self-contained, running the published Docker image `ngmaibulat/usiem-tracker:latest` plus stock upstream images for every dependency. Nothing is built anywhere in this repo.
+Production / manual-QA deployment stack for **SIEM Source Onboarding Tracker** (app source lives in the separate `siem-tracker` repo). Organized as several independent **labs**, mirroring the app repo's `containers/` directory — each self-contained, running the published Docker image `ngmaibulat/usiem-tracker:latest` plus stock upstream images for every dependency (except MinIO, whose upstream images are gone — the labs run the community fork `pgsty/minio`). Nothing is built anywhere in this repo.
 
 ## Labs
 
