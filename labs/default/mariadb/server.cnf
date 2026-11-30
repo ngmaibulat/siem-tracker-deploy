@@ -1,0 +1,11 @@
+# Server settings for the single MariaDB node. The character set and collation
+# are the ones every earlier layout of this stack used (the master+replicas
+# replication.cnf), so an existing volume sees no change in them. Everything
+# replication-specific (binlog, server-id, GTID) is gone: there is nothing to
+# replicate to, and backups are the app's nightly full dump (FR-95), not binlogs.
+
+[mysqld]
+default_storage_engine=InnoDB
+character_set_server=utf8mb4
+collation_server=utf8mb4_unicode_ci
+skip_name_resolve=ON

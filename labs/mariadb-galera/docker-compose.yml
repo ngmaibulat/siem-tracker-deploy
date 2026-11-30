@@ -7,10 +7,10 @@
 # at node1 (any node would do — Galera is multi-master); node2/3 are cluster
 # peers the app never talks to directly. nginx fronts the app
 # on host 80/443 as the ONLY web entry point (the app publishes no ports;
-# config + TLS are wizard-generated, same volume wiring as ../default). No
-# squid and no separate control-plane Postgres candidate here
-# (DB-topology-focused, not fully prod-shaped) — see ../default for that. No
-# mail catcher either — configure a real mail server via the wizard or /admin/smtp.
+# config + TLS are wizard-generated, same volume wiring as ../default). Both
+# planes live on this cluster (domain `siem_source_tracker`, control
+# `siem_source_tracker_control`). No squid here (DB-topology-focused, not
+# fully prod-shaped) — see ../default for that. No mail catcher either — configure a real mail server via the wizard or /admin/smtp.
 # Own DB/minio ports and volumes, but NOTE: every lab's nginx binds host
 # 80/443, so only one lab (default included) can be up at a time.
 #
@@ -41,11 +41,10 @@ services:
       # doesn't need the cluster reachable before its own process starts —
       # only before the migration step inside it runs.
     environment:
-      # The only DB-connection env var this lab sets — no DB_POSTGRES_URL, so
-      # the wizard's "use containerized DB" shortcut is MariaDB-only here,
-      # keeping this lab focused on its own Galera topology. The app only ever
-      # talks to node1. The control plane, if assigned MariaDB, derives
-      # its own `<base>_control` database (created by init/01-init.sh).
+      # The only DB-connection env var the app reads (FR-117 — MariaDB is the
+      # only database). It seeds the wizard's "use containerized DB" shortcut
+      # for both planes. The app only ever talks to node1. The control plane
+      # derives its own `<base>_control` database (created by init/01-init.sh).
       DB_MARIADB_URL: mysql://siem:${MARIADB_PASSWORD:-siem_password}@mariadb-node1:3306/siem_source_tracker
       REDIS_URL: redis://redis:6379
       # No mail env var here, and no mail catcher — configure a server via the
@@ -72,9 +71,6 @@ services:
       # src/lib/serverLogs.ts. Bind-mounted below from the same host dir the
       # mariadb services write into.
       MARIADB_LOG_DIR: /app/mariadb-logs
-      # FR-42 restore-helper only (pg_restore needs a real Postgres to stage
-      # into) — not offered as a DB_POSTGRES_URL wizard candidate by default here.
-      RESTORE_PG_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgres_password}@postgres:5432/postgres
       # Reverse-proxy wiring (same as ../default): the wizard writes TLS
       # artifacts and the generated nginx config into these dirs — volumes
       # shared with the nginx container; the app's entrypoint seeds a
@@ -274,25 +270,6 @@ services:
       retries: 30
     restart: unless-stopped
 
-  # FR-42/43 restore-helper: NOT part of the app's normal data path — used only
-  # to stage legacy pg_dump restores (pg_restore's temp database) before
-  # porting the data into the MariaDB cluster.
-  postgres:
-    image: postgres:18
-    container_name: siem-tracker-galera-postgres
-    environment:
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_password}
-    ports:
-      - "5445:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-    restart: unless-stopped
-
   # External scheduler service (FR-46): a thin Bun trigger that polls the app's
   # /api/scheduler/config and fires due jobs (scheduled report delivery) via
   # /api/scheduler/run. It holds NO business logic, DB access, or SMTP
@@ -413,7 +390,6 @@ volumes:
   node1_data:
   node2_data:
   node3_data:
-  postgres_data:
   redis_data:
   minio_data:
   app_data:

@@ -1,6 +1,6 @@
 # Config shared by all three MariaDB nodes below (mariadb-master, mariadb-slave1,
 # mariadb-slave2). Mirrors the canonical config used by the siem-tracker app
-# repo's containers/default dev lab (configs/replication.cnf there). Per-node
+# repo's containers/mariadb-master-slave dev lab (configs/replication.cnf there). Per-node
 # settings (server-id) are passed on the command line in docker-compose.yml.
 # log_slave_updates is set on every node (not just the slaves) so a slave could
 # itself be chained as a sub-master later without a config change.

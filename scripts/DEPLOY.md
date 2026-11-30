@@ -34,7 +34,7 @@ Windows dev
   └─ docker push (оба тега)             # в реестр (Docker Hub)
 
 Linux prod
-  ├─ pg_dump БД
+  ├─ mariadb-dump БД (оба плана)
   ├─ docker compose pull app            # тянет :latest из реестра
   ├─ docker compose up -d               # приложение само применяет миграции при старте
   └─ проверка приложения
@@ -94,13 +94,17 @@ tar-архивов больше не нужен — образ тянется и
 | `/opt/siem-source-tracker/docker-compose.yml` | Compose-конфигурация prod-окружения (из репозитория siem-tracker-deploy) |
 | `/opt/siem-source-tracker/.env` | Runtime-переменные приложения |
 | `/opt/siem-source-tracker/deploy_app.sh` | Скрипт деплоя на Linux prod (из репозитория siem-tracker-deploy) |
-| `/opt/siem-source-tracker/backups/` | Бэкапы PostgreSQL перед деплоем |
+| `/opt/siem-source-tracker/backups/` | Дампы MariaDB (оба плана) перед деплоем; сюда же приложение пишет ночные архивы полного бэкапа (FR-95) |
 
-Данные PostgreSQL хранятся в Docker volume:
+Данные БД — оба плана (домен `siem_source_tracker` и control
+`siem_source_tracker_control`) на одном сервере MariaDB — хранятся в Docker volume:
 
 ```text
-siem-source-tracker_postgres_data
+siem-source-tracker_mariadb_master_data
 ```
+
+Имя тома осталось от прежней схемы (master + 2 реплики) и намеренно не
+переименовано: новое имя выдало бы существующей установке пустую БД.
 
 ---
 
@@ -113,7 +117,7 @@ docker compose down -v
 ```
 
 ```bash
-docker volume rm siem-source-tracker_postgres_data
+docker volume rm siem-source-tracker_mariadb_master_data
 ```
 
 ```bash
@@ -124,7 +128,7 @@ pnpm exec prisma migrate reset
 docker system prune --volumes
 ```
 
-Эти команды могут удалить данные PostgreSQL.
+Эти команды могут удалить данные БД.
 
 ---
 
@@ -184,9 +188,10 @@ Prod-конфигурация хранится в этом репозитори�
 этого каталога (файл `docker-compose.yml` берется по умолчанию, флаг `-f` не
 нужен).
 
-Топология: **nginx (TLS) → app → postgres + redis**. Порты наружу публикует
-**только nginx** (80/443); `app`, `postgres` и `redis` доступны лишь во
-внутренней сети compose. Приложение запускается из **публичного образа реестра
+Топология: **nginx (TLS) → app → mariadb (оба плана) + redis + squid +
+meilisearch + minio + scheduler**. Порты наружу публикует **только nginx**
+(80/443); `app`, `mariadb`, `redis` и остальные доступны лишь во внутренней сети
+compose. Приложение запускается из **публичного образа реестра
 `ngmaibulat/usiem-tracker:latest`** (`docker compose pull` на prod,
 сборка и `docker push` на dev — см. остальные разделы); этот файл ничего не
 собирает.
@@ -195,10 +200,10 @@ Prod-конфигурация хранится в этом репозитори�
 
 | Сервис | Назначение |
 |---|---|
-| `postgres` | PostgreSQL 18, том `postgres_data`, healthcheck `pg_isready` |
+| `mariadb` | MariaDB, один узел, оба плана (`siem_source_tracker` + `siem_source_tracker_control`), том `mariadb_master_data`, сетевой алиас `mariadb-master` (для установок, чей реестр подключений хранит этот хост), healthcheck `SELECT 1` |
 | `redis` | Опциональный кэш, том `redis_data`, healthcheck `redis-cli ping` |
 | `meilisearch` | Поисковый движок, том `meili_data`, только внутренняя сеть. Полнотекстовый поиск по комментариям источников и feature requests (`MEILI_URL`/`MEILI_MASTER_KEY` на сервисе `app`); при недоступности приложение прозрачно откатывается на подстрочный поиск в БД. Стартует с `MEILI_ENV=development`, поэтому `MEILI_MASTER_KEY` необязателен |
-| `app` | Приложение из образа `ngmaibulat/usiem-tracker:latest`, тома `app_data` + `app_backups` + `proxy_conf` + `proxy_certs` + `nginx_logs` (ro) + `squid_logs` (ro) + `app_logs`, без публикации портов; исходящий HTTP/HTTPS идёт через `squid` (`HTTP_PROXY`/`HTTPS_PROXY`) |
+| `app` | Приложение из образа `ngmaibulat/usiem-tracker:latest`, том `app_data` + bind-mount `./backups` (FR-95) + тома `proxy_conf` + `proxy_certs` + `nginx_logs` (ro) + `squid_logs` (ro) + `app_logs`, без публикации портов; исходящий HTTP/HTTPS идёт через `squid` (`HTTP_PROXY`/`HTTPS_PROXY`) |
 | `nginx` | Реверс-прокси, терминирует TLS, публикует 80/443; конфиг и сертификаты читает из общих томов `proxy_conf` / `proxy_certs`, логи пишет в том `nginx_logs` |
 | `squid` | Исходящий (egress) форвард-прокси (FR-32): через него идут все внешние HTTP/HTTPS-запросы приложения (Telegram, мониторинг доступности, проверка обновлений пакетов, импорт календаря). Конфиг `./squid/squid.conf` (ro), журналы — том `squid_logs`. Портов не публикует; его остановка не блокирует приложение — исходящие функции деградируют |
 
@@ -246,8 +251,8 @@ Prod-конфигурация хранится в этом репозитори�
 
 > **Об образе и пользователе.** Образ запускается под непривилегированным
 > пользователем `node` (uid 1000), имеет `HEALTHCHECK` на `/api/health` и содержит
-> `postgresql-client` (`pg_restore`) — это нужно для восстановления legacy
-> pg_dump-бэкапов через UI. Тома `app_data`/`app_backups` принадлежат `node`.
+> `mariadb-client` (`mariadb-dump`) — это нужно для ночного полного бэкапа
+> (FR-95). Том `app_data` и каталог `./backups` принадлежат `node`.
 
 Сначала вытянуть свежий `latest` из реестра (`run`/`up` ниже всё равно
 подтянут отсутствующий образ, но явный `pull` нагляднее — и без него уже
@@ -260,7 +265,7 @@ docker compose pull app
 
 Миграции схемы применяются самим приложением при каждом запуске (FR-47) — оно
 мигрирует **оба плана**, ориентируясь на подключения, реально разрешенные
-SQLite-реестром (а не на `DATABASE_URL`/`CONTROL_DATABASE_URL` — так что
+SQLite-реестром (а не на `DB_MARIADB_URL` — так что
 переключение активного подключения в реестре подхватывается тем же
 механизмом, без отдельного шага под конкретную БД), защищено advisory
 lock'ом от параллельного старта нескольких контейнеров и никогда не роняет
@@ -273,7 +278,7 @@ lock'ом от параллельного старта нескольких ко
 администратор и задаются APP_URL / SMTP / целевая дата / TLS — схема при этом
 создаётся самим мастером, независимо от механизма выше.
 
-Поднять весь стек (nginx + app + postgres + redis):
+Поднять весь стек (nginx + app + mariadb + redis + squid + meilisearch + minio + scheduler):
 
 ```bash
 cd /opt/siem-source-tracker
@@ -284,23 +289,13 @@ docker compose up -d
 применит все ожидающие миграции при старте, до того как начнет отвечать на
 запросы.
 
-> **⚠️ Обновление мажорной версии Postgres (16 → 18).** Простая смена тега `image`
-> на работающем томе `postgres_data` не сработает: каталог данных Postgres
-> несовместим между мажорными версиями, и Postgres 18 откажется стартовать на
-> данных, созданных Postgres 16. Для существующей prod-БД нужен перенос данных,
-> а не просто смена тега:
->
-> Все команды ниже выполняются из каталога `/opt/siem-source-tracker` (где лежит
-> `docker-compose.yml`).
->
-> 1. Сделать бэкап: `docker compose exec postgres pg_dump -U siem -Fc siem_source_tracker > backup_pre_pg18.dump`.
-> 2. Остановить приложение и БД, **удалить старый том** (`docker compose down` + `docker volume rm <project>_postgres_data`).
-> 3. Поднять Postgres 18 (`docker compose up -d postgres`), дождаться готовности.
-> 4. Восстановить дамп: `docker compose exec -T postgres pg_restore -U siem --no-owner --no-privileges -d siem_source_tracker < backup_pre_pg18.dump`.
-> 5. Запустить приложение (`docker compose up -d app`) — миграции применятся автоматически при старте.
->
-> Для чистого стенда без ценных данных достаточно `docker compose down -v` и
-> повторного `up` с новым образом. Перед обновлением — обязательный бэкап.
+> **Обновление установки со схемы master + 2 реплики + Postgres.** Это
+> обычный деплой — том данных и хост `mariadb-master` в реестре сохраняются, —
+> но старые контейнеры и тома требуют решения. Порядок (свежий бэкап FR-95
+> заранее, `up -d --remove-orphans`, проверка, затем — по желанию — удаление
+> осиротевших томов `postgres_data`/`mariadb_slave*_data`) описан в
+> `labs/default/README.md`, раздел «Upgrading an install from the
+> master+replicas layout».
 
 В prod-версии не должно быть `build: .` — prod-хост использует готовый Docker
 image, а не собирает приложение локально. Проверка:
@@ -490,10 +485,10 @@ prod вместе с остальным содержимым репозитор�
 ```text
 Usage: deploy_app.sh [image_tag]   # тег — только метка (по умолчанию latest)
 
-1. up -d postgres + ожидание pg_isready
-2. pg_dump → backups/siem_source_tracker_before_<tag>_<ts>.dump
+1. up -d --remove-orphans mariadb + ожидание SELECT 1
+2. mariadb-dump (оба плана) → backups/siem_source_tracker_before_<tag>_<ts>.sql.gz
 3. docker compose pull app         # тянет ngmaibulat/usiem-tracker:latest из реестра
-4. docker compose up -d            # поднять весь стек (app мигрирует себя сам при старте)
+4. docker compose up -d --remove-orphans   # поднять весь стек (app мигрирует себя сам при старте)
 ```
 
 Аргумент `[image_tag]` **не выбирает запускаемый образ** (стек всегда работает
@@ -568,7 +563,7 @@ pnpm.cmd run prisma:migrate:control   # prisma migrate dev --config prisma.contr
 ```
 
 Чтобы применить оба плана и засеять данные одной командой (dev-БД должна быть
-поднята — `docker compose up -d postgres`):
+поднята — `docker compose up -d mariadb` в `containers/default` app-репозитория):
 
 ```powershell
 pnpm.cmd run migrate:dev   # migrate dev (домен + control)
@@ -580,7 +575,7 @@ pnpm.cmd run migrate:dev   # migrate dev (домен + control)
 тоже нет — их заводят через UI.
 
 Если реестр подключений (FR-31) указывает на несмигрированную схему и приложение
-падает на старте, выровнять его под `DATABASE_URL` и получить рабочую БД одной
+падает на старте, выровнять его под `DB_MARIADB_URL` и получить рабочую БД одной
 командой (пересоздаёт данные домена, идемпотентно):
 
 ```powershell
@@ -646,7 +641,7 @@ powershell.exe -ExecutionPolicy Bypass -NoProfile -File .\scripts\deploy-prod.ps
 2. Запушит оба тега в реестр (docker push).
 3. Проверит SSH-соединение.
 4. Запустит удаленный deploy_app.sh <tag> (тег — метка для бэкапа/отчёта).
-5. На prod будет сделан backup PostgreSQL.
+5. На prod будет сделан дамп MariaDB (оба плана).
 6. На prod будет выполнен docker compose pull app (свежий latest из реестра).
 7. Будет поднят стек (docker compose up -d) — приложение само применит
    ожидающие миграции при старте.
@@ -739,19 +734,19 @@ curl -k https://localhost/api/health  # {"status":"ok","db":true,...}
 
 ---
 
-## 18. Проверка PostgreSQL
+## 18. Проверка MariaDB
 
-На prod:
+На prod (пароль передаётся через окружение контейнера, не в argv):
 
 ```bash
 cd /opt/siem-source-tracker
-docker compose exec postgres psql -U siem -d siem_source_tracker -c "SELECT 1;"
+docker compose exec mariadb sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -uroot -e "SELECT 1"'
 ```
 
 Проверить количество источников:
 
 ```bash
-docker compose exec postgres psql -U siem -d siem_source_tracker -c 'SELECT count(*) FROM "Source";'
+docker compose exec mariadb sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -uroot -e "SELECT count(*) FROM siem_source_tracker.source"'
 ```
 
 ---
@@ -767,13 +762,13 @@ docker compose exec postgres psql -U siem -d siem_source_tracker -c 'SELECT coun
 Имя файла:
 
 ```text
-siem_source_tracker_before_<IMAGE_TAG>_<DATE_TIME>.dump
+siem_source_tracker_before_<IMAGE_TAG>_<DATE_TIME>.sql.gz
 ```
 
 Пример:
 
 ```text
-siem_source_tracker_before_20260528-175131_2026-05-28_16-14-31.dump
+siem_source_tracker_before_20260528-175131_2026-05-28_16-14-31.sql.gz
 ```
 
 Проверить:
@@ -840,10 +835,12 @@ cd /opt/siem-source-tracker
 docker compose stop app
 ```
 
-Восстановить backup:
+Восстановить backup (дамп содержит **оба** плана — восстановление откатывает на
+момент деплоя и control-план: пользователей, сессии, аудит):
 
 ```bash
-docker compose exec -T postgres pg_restore -U siem -d siem_source_tracker --clean --if-exists < /opt/siem-source-tracker/backups/<backup_file>.dump
+gunzip -c /opt/siem-source-tracker/backups/<backup_file>.sql.gz \
+  | docker compose exec -T mariadb sh -c 'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" mariadb -uroot'
 ```
 
 Запустить app:

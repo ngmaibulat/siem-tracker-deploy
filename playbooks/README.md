@@ -58,7 +58,7 @@ ansible-playbook baseline.yml
 ## What a deploy actually does
 
 1. Installs Docker Engine, the CLI and the **compose plugin** from Docker's own apt repository. Not `python3-docker`: `docker_compose_v2` drives the `docker compose` CLI on the target rather than the API through the Python SDK.
-2. Copies the *contents* of `../labs/default/` to `/opt/siem-source-tracker/` on the target, preserving modes — `mariadb/init-master/01-init.sh` has to stay executable or the master comes up with no `repl` account.
+2. Copies the *contents* of `../labs/default/` to `/opt/siem-source-tracker/` on the target, preserving modes — `mariadb/init/01-init.sh` has to stay executable or a fresh volume comes up with no control-plane database.
 3. Templates `.env` there at mode 0600 from `templates/env.j2`.
 4. Brings the stack up with `community.docker.docker_compose_v2`, `pull: always`.
 5. Waits for `http://127.0.0.1/` **on the target** to answer, then prints the URL to open.
@@ -80,13 +80,13 @@ Rolling the image back is a registry operation, not a playbook one — re-point 
 To set the database passwords, pass them at run time:
 
 ```bash
-./deploy.sh deploy -e siem_postgres_password=...
+./deploy.sh deploy -e siem_mariadb_password=...
 ./deploy.sh deploy -e @secrets.yml --ask-vault-pass   # ansible-vault create secrets.yml
 ```
 
 `playbooks/secrets.yml` is already gitignored for the second form.
 
-**Set them before the first deploy, or not at all.** The official MariaDB and Postgres images honour a password only while initialising a *fresh* data volume. Setting one later rewrites `.env` on the host and changes nothing in the database — the old password still works, the new one does not, and the app stops being able to connect the moment something re-reads the URL. Fixing that means `ALTER`ing the accounts by hand as well.
+**Set them before the first deploy, or not at all.** The official MariaDB image honours a password only while initialising a *fresh* data volume. Setting one later rewrites `.env` on the host and changes nothing in the database — the old password still works, the new one does not, and the app stops being able to connect the moment something re-reads the URL. Fixing that means `ALTER`ing the accounts by hand as well.
 
 ## The baseline playbook
 
@@ -109,7 +109,7 @@ siem-backup-20260822T030014Z.tar.gz
 siem-backup-20260822T030014Z.tar.gz.sha256
 ```
 
-Inside it: a dump of **both** database planes — whichever engine each one is on, read from the connection registry rather than assumed — the registry itself, and every uploaded object from S3/MinIO. An admin can also start one from `/admin/backups`, and every run mails a report to every admin. Archives older than 14 days are removed by the app after a run that succeeded.
+Inside it: a dump of **both** database planes — each read from the connection registry rather than assumed — the registry itself, and every uploaded object from S3/MinIO. An admin can also start one from `/admin/backups`, and every run mails a report to every admin. Archives older than 14 days are removed by the app after a run that succeeded.
 
 Pull them onto this machine:
 
@@ -126,13 +126,13 @@ Restoring is a manual procedure today — see the app repo's `docs/fr/FR-95.md`.
 
 ## What this does not do, on purpose
 
-**It does not take a backup before deploying.** The legacy `../scripts/deploy_app.sh` takes a `pg_dump` before pulling, which reads as a safety net and is not one: Postgres is the *control* plane, the domain plane is MariaDB, and a dump of one of the two is not a backup of the install. What replaced it is the app's own nightly full backup (FR-95) plus `./deploy.sh backups` — see Backups below. A deploy does not trigger one, deliberately: the useful backup is last night's, taken from a quiet system, not one raced against the pull.
+**It does not take a backup before deploying.** The legacy `../scripts/deploy_app.sh` takes a `mariadb-dump` of both planes before pulling, which reads as a safety net and is not one: a dump left on the same host, without the connection registry (which holds the key the control plane's secrets are encrypted with) or any uploaded object, is not a backup of the install. What replaced it is the app's own nightly full backup (FR-95) plus `./deploy.sh backups` — see Backups below. A deploy does not trigger one, deliberately: the useful backup is last night's, taken from a quiet system, not one raced against the pull.
 
 **It does not pin an image version.** The compose file hardcodes `:latest` — see Updating above for what rollback actually means.
 
 **It does not configure the application.** No admin account, no app URL, no SMTP server, no TLS certificate, no forecast target date. All of those live in the database and the connection registry, written by the Initial Configuration Wizard on first boot and edited under `/admin` afterwards. A second place to set them would be a second source of truth.
 
-**It does not manage a firewall, harden SSH, or cap journald.** And it does not deploy the other two labs — those are workstation QA environments for poking at MariaDB replication topologies, and a host can run exactly one stack anyway.
+**It does not manage a firewall, harden SSH, or cap journald.** And it does not deploy the other labs — those are workstation QA environments for poking at MariaDB replication topologies, and a host can run exactly one stack anyway.
 
 ## Things worth knowing before you debug it
 
@@ -150,6 +150,6 @@ docker volume ls | grep _app_data
 
 **The deploy restarts nginx, and that is not cargo cult.** nginx resolves the name in its `upstream` block once, at config-parse time, and never re-queries Docker's DNS. An update replaces the `app` container, the replacement comes back on a new IP, and compose does not cascade recreation to dependents — so the proxy is left pointing at a container that no longer exists and returns 502 on everything, indefinitely. `nginx re-resolves the app upstream` restarts it after any changed run, which re-parses the config and re-resolves the name. The lab's nginx service also watches the resolved address itself and self-heals within 15s; this task just means the deploy does not hand back a host that is still 502ing. It is skipped when the compose run reported no change, and on a `--tags verify` run.
 
-**Files are copied, not mirrored.** `ansible.builtin.copy`, not `synchronize` — stock `ansible-core`, no second collection. A file *deleted* from `labs/default/` is not deleted on the target. The only thing that has ever left behind is `nginx/` — a reference proxy config and a self-signed pair for manual TLS setups, both since dropped from the lab — which the stack never mounted anyway (nginx reads the `proxy_conf` / `proxy_certs` volumes, filled by the wizard). On a host deployed before that, `rm -rf /opt/siem-source-tracker/nginx` clears it; nothing reads it either way.
+**Files are copied, not mirrored.** `ansible.builtin.copy`, not `synchronize` — stock `ansible-core`, no second collection. A file *deleted* from `labs/default/` is not deleted on the target. The first thing that left behind was `nginx/` — a reference proxy config and a self-signed pair for manual TLS setups, both since dropped from the lab — which the stack never mounted anyway (nginx reads the `proxy_conf` / `proxy_certs` volumes, filled by the wizard). On a host deployed before that, `rm -rf /opt/siem-source-tracker/nginx` clears it; nothing reads it either way. The same goes for `mariadb/init-master/` and `mariadb/replication.cnf` on a host deployed before the single-node layout: the `mariadb` service mounts `mariadb/init/` and `mariadb/server.cnf` instead, so the old files are inert and `rm -rf /opt/siem-source-tracker/mariadb/init-master /opt/siem-source-tracker/mariadb/replication.cnf` clears them. The orphaned Postgres and replica *volumes* are a separate, irreversible decision — see `labs/default/README.md`, "Upgrading an install from the master+replicas layout".
 
 **`host_key_checking` is left on.** The sibling `mailgw-deploy` playbooks disable it, correctly, for throwaway lab VMs. This host terminates TLS and holds both planes' database passwords. Run `ssh-keyscan` once.

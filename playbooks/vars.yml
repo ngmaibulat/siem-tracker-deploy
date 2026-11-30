@@ -15,10 +15,10 @@
 # --- what gets deployed ----------------------------------------------------
 
 # Which subdirectory of labs/ is shipped. `default` is the only prod-shaped lab
-# — the only one with squid, Meilisearch and a separate control-plane Postgres —
-# and the other two exist to poke at MariaDB replication topologies on a
+# — one MariaDB node for both planes, plus squid and Meilisearch — and the
+# other three exist to poke at MariaDB replication/clustering topologies on a
 # workstation, not to run anything real. Changing this is not supported: nothing
-# below was written with the other two labs' service names in mind.
+# below was written with the other labs' service names in mind.
 siem_lab: default
 
 # Where the lab tree lands on the target.
@@ -54,13 +54,13 @@ siem_compose_project: "{{ siem_app_dir | basename }}"
 # This file is tracked in a PUBLIC repository, and it is tracked precisely
 # because it holds no secrets. Pass them at run time instead:
 #
-#   ./deploy.sh deploy -e siem_postgres_password=...
+#   ./deploy.sh deploy -e siem_mariadb_password=...
 #   ./deploy.sh deploy -e @secrets.yml --ask-vault-pass
 #
 # .gitignore already excludes playbooks/secrets.yml for the second form.
 #
-# ONE WARNING THAT OUTLIVES EVERY OTHER NOTE HERE: the official MariaDB and
-# Postgres images honour a password only while INITIALISING A FRESH DATA VOLUME.
+# ONE WARNING THAT OUTLIVES EVERY OTHER NOTE HERE: the official MariaDB image
+# honours a password only while INITIALISING A FRESH DATA VOLUME.
 # Setting one of these after the first successful deploy changes the .env on the
 # host and changes nothing in the database — the old password still works and
 # the new one does not. Set them before the first run, or ALTER the accounts by
@@ -76,18 +76,18 @@ siem_compose_project: "{{ siem_app_dir | basename }}"
 # stored in the database. The wizard has a step for it.
 # siem_target_date: "2026-12-31"
 
-# Control-plane Postgres (user `siem`) and domain-plane MariaDB (root, the app's
-# `siem` user, and the `repl` replication account the two slaves authenticate
-# with). All four fall back to the placeholder values in the compose file, which
-# is defensible only because none of these ports are published — the stack
+# MariaDB passwords (root, and the app's `siem` user — both planes live on the
+# one server). Both fall back to the placeholder values in the compose file,
+# which is defensible only because no database port is published — the stack
 # exposes nothing but nginx on 80/443. Set them anyway on anything real.
 #
-# They are interpolated into DB_POSTGRES_URL / DB_MARIADB_URL, so avoid
+# siem_mariadb_password is interpolated into DB_MARIADB_URL, so avoid
 # characters that need URL-encoding (@ : / ? # %) or encode them yourself.
-# siem_postgres_password: ...
+#
+# siem_postgres_password and siem_mariadb_repl_password are gone with the
+# Postgres service and the two replicas; a value still passed is ignored.
 # siem_mariadb_root_password: ...
 # siem_mariadb_password: ...
-# siem_mariadb_repl_password: ...
 
 # Shared secret for the cron daily-snapshot endpoint (FR-14). Undefined disables
 # the token path; the in-app ADMIN/MANAGER trigger still works.

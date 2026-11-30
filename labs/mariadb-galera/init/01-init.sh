@@ -8,14 +8,14 @@ set -e
 # docker-compose.yml) has already created siem_source_tracker and granted the
 # `siem` user full rights on it, this script adds:
 #
-#   - a control-plane database (`<base>_control`, derived from DB_MARIADB_URL
-#     — this lab sets no DB_POSTGRES_URL, so the control plane's containerized
-#     candidate is this same MariaDB backend; this is that database)
+#   - the control-plane database (`<base>_control`, derived from
+#     DB_MARIADB_URL — the control plane always lives on this same cluster;
+#     this is that database)
 #   - a generic sandbox database for a quick manual check that writes
 #     propagate across the cluster (see README.md)
 #
-# No `repl` user needed — Galera has no traditional master/slave replication
-# account.
+# No `repl` user needed — Galera replicates by certification, not through a
+# binlog replication account.
 mariadb -uroot -p"$MARIADB_ROOT_PASSWORD" <<-EOSQL
 	CREATE DATABASE IF NOT EXISTS siem_source_tracker_control;
 	GRANT ALL PRIVILEGES ON siem_source_tracker_control.* TO 'siem'@'%';

@@ -1,14 +1,14 @@
 # Production / manual-QA stack for SIEM Source Tracker.
 #
-# Topology: nginx (TLS termination) → app → mariadb (DOMAIN plane: 1 master + 2
-# async binlog/GTID replicas) + postgres (CONTROL plane: identity/auth/audit) +
+# Topology: nginx (TLS termination) → app → ONE mariadb node (both planes:
+# domain `siem_source_tracker`, control `siem_source_tracker_control`) +
 # redis + squid + meilisearch + minio — mirroring the app repo's
 # containers/default dev lab topology (see its docker-compose.yml header), but
 # with every service pulled from a registry instead of built from source: the
 # app runs the PUBLISHED image `ngmaibulat/usiem-tracker:latest` (publicly
-# pullable, no login), and MariaDB/Postgres/Redis/Squid/MinIO are all
+# pullable, no login), and MariaDB/Redis/Squid/MinIO are all
 # stock upstream images — this file never builds anything. Only nginx publishes
-# ports (80/443); the app, MariaDB, Postgres, Redis and Meilisearch stay on the
+# ports (80/443); the app, MariaDB, Redis and Meilisearch stay on the
 # internal compose network only. No mail catcher runs here (nor in the app
 # repo's dev labs any more) — outbound mail is a real server configured by the
 # Initial Configuration Wizard (HTTP API) or at /admin/smtp (either transport).
@@ -41,56 +41,31 @@
 # Optional: APP_URL, TARGET_DATE (both are set via the Initial Configuration
 # Wizard at first boot and only need pinning here for restart-stable values —
 # see the app service's env block below), SNAPSHOT_TOKEN (enables the cron
-# snapshot endpoint), POSTGRES_PASSWORD, MARIADB_ROOT_PASSWORD, MARIADB_PASSWORD, MARIADB_REPL_PASSWORD,
+# snapshot endpoint), MARIADB_ROOT_PASSWORD, MARIADB_PASSWORD,
 # MINIO_ROOT_PASSWORD, MEILI_MASTER_KEY.
 # See example.env in this folder.
 
 services:
-  # Intended to host the CONTROL plane in this topology (identity/auth/audit).
-  # The DOMAIN plane lives on MariaDB (mariadb-master, below), a live example
-  # of the two planes running on independent providers (FR-43 in the app
-  # repo) — but which plane
-  # actually uses which provider at RUNTIME is a wizard choice, not fixed by
-  # this file (see the app repo's CLAUDE.md, Connection registry section): the
-  # operator just needs to tick "use containerized DB" for each plane's step to
-  # match this topology, or pick something else. Also doubles as the FR-42
-  # restore-helper (RESTORE_PG_URL) for legacy pg_dump restores.
-  # NOTE: POSTGRES_DB only takes effect on a fresh/empty postgres_data volume —
-  # if this compose file is applied to an ALREADY-INITIALIZED postgres_data
-  # volume from an older release (which used `siem_source_tracker_control` as
-  # the database name), this rename has no effect on the existing database;
-  # migrate a fresh volume or rename the DB by hand.
-  postgres:
-    image: postgres:18
-    container_name: siem-source-tracker-postgres
-    environment:
-      POSTGRES_DB: siem_source_tracker
-      POSTGRES_USER: siem
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-siem_password}
-    volumes:
-      # Postgres 18+ stores data in a major-version subdir; mount the parent dir
-      # (not .../data) per the official image convention. See the pg-major-upgrade
-      # warning in DEPLOY.md before bumping this image tag on an existing volume.
-      - postgres_data:/var/lib/postgresql
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U siem -d siem_source_tracker"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    restart: unless-stopped
-
-  # DOMAIN plane: classic async (binlog/GTID) MariaDB replication — 1 master +
-  # 2 slaves. The app's DB_MARIADB_URL points only at the master (no
-  # read/write-split logic); the slaves exist for QA to inspect replication
-  # behavior via `docker compose exec mariadb-slave1 ...`. No ports published
-  # (unlike the app repo's dev lab, which exposes 3326-3328 for convenience) —
-  # this repo's convention is that only nginx is reachable from outside the
-  # compose network.
-  mariadb-master:
+  # The one database server: BOTH planes (FR-117 — the control plane moved off
+  # Postgres before that FR, and the two async replicas this stack used to run
+  # were never read from). No ports published — this repo's convention is that
+  # only nginx is reachable from outside the compose network.
+  #
+  # Two names on this service are kept on purpose, for installs that predate
+  # the single-node layout (when this service was `mariadb-master`):
+  #   - the volume key `mariadb_master_data` — renaming it would hand an
+  #     existing install an EMPTY database and a fresh wizard;
+  #   - the network alias `mariadb-master` — the connection registry
+  #     (registry.sqlite, written once by the wizard) stores the HOST it
+  #     connects to, and on those installs that host is `mariadb-master`.
+  #     Repointing both registry rows to `mariadb` at /admin/db-connections
+  #     makes the alias unnecessary; until then removing it takes the app down.
+  # A fresh install's wizard reads DB_MARIADB_URL below and stores `mariadb`.
+  mariadb:
     # 13.1 is preview-only (no GA / official Docker Hub tag yet) — pulled from
     # the MariaDB Foundation's devel registry; re-pin to `mariadb:13.1.x` on GA.
     image: quay.io/mariadb-foundation/mariadb-devel:13.1-preview
-    container_name: siem-source-tracker-mariadb-master
+    container_name: siem-source-tracker-mariadb
     environment:
       # Upgrade system tables in place when the volume was initialized by an
       # older major version (no-op on fresh volumes).
@@ -99,90 +74,14 @@ services:
       MARIADB_DATABASE: siem_source_tracker
       MARIADB_USER: siem
       MARIADB_PASSWORD: ${MARIADB_PASSWORD:-siem_password}
-      MARIADB_REPL_PASSWORD: ${MARIADB_REPL_PASSWORD:-repl_password}
-    entrypoint:
-      - sh
-      - -c
-      - exec docker-entrypoint.sh mariadbd --server-id=1
+    networks:
+      default:
+        aliases:
+          - mariadb-master
     volumes:
-      - ./mariadb/replication.cnf:/etc/mysql/conf.d/replication.cnf:ro
-      - ./mariadb/init-master:/docker-entrypoint-initdb.d:ro
+      - ./mariadb/server.cnf:/etc/mysql/conf.d/server.cnf:ro
+      - ./mariadb/init:/docker-entrypoint-initdb.d:ro
       - mariadb_master_data:/var/lib/mysql
-    healthcheck:
-      test: ["CMD-SHELL", "mariadb -h127.0.0.1 -uroot -p\"$$MARIADB_ROOT_PASSWORD\" -e 'SELECT 1' >/dev/null 2>&1"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
-    restart: unless-stopped
-
-  # Replication wiring below is a SHELL command in the entrypoint, not SQL —
-  # docker-entrypoint-initdb.d only runs once, before the master is reachable
-  # over the network, and never reruns on a plain restart. The backgrounded
-  # subshell instead retries until the master is actually usable, then
-  # re-issues CHANGE MASTER TO / START SLAVE until BOTH slave threads report
-  # Running (START SLAVE can fail without its own retry, e.g. IO error 1236
-  # when the master's binlog doesn't hold the requested GTID yet) —
-  # safe/idempotent to rerun on every container start since GTID position
-  # persists in the volume.
-  mariadb-slave1:
-    image: quay.io/mariadb-foundation/mariadb-devel:13.1-preview
-    container_name: siem-source-tracker-mariadb-slave1
-    environment:
-      MARIADB_AUTO_UPGRADE: "1"
-      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-mariadb_root_password}
-      MARIADB_REPL_PASSWORD: ${MARIADB_REPL_PASSWORD:-repl_password}
-    depends_on:
-      mariadb-master:
-        condition: service_healthy
-    entrypoint:
-      - sh
-      - -c
-      - >-
-        (
-        until mariadb -h127.0.0.1 -uroot -p"$$MARIADB_ROOT_PASSWORD" -e 'SELECT 1' >/dev/null 2>&1; do sleep 2; done;
-        until mariadb -hmariadb-master -urepl -p"$$MARIADB_REPL_PASSWORD" -e 'SELECT 1' >/dev/null 2>&1; do sleep 2; done;
-        until mariadb -h127.0.0.1 -uroot -p"$$MARIADB_ROOT_PASSWORD" -e "STOP SLAVE; CHANGE MASTER TO MASTER_HOST='mariadb-master', MASTER_USER='repl', MASTER_PASSWORD='$$MARIADB_REPL_PASSWORD', MASTER_USE_GTID=slave_pos; START SLAVE;" &&
-        sleep 3 &&
-        [ "$$(mariadb -h127.0.0.1 -uroot -p"$$MARIADB_ROOT_PASSWORD" -e 'SHOW SLAVE STATUS\G' 2>/dev/null | grep -Ec 'Slave_(IO|SQL)_Running: Yes')" = 2 ];
-        do sleep 5; done
-        ) &
-        exec docker-entrypoint.sh mariadbd --server-id=2
-    volumes:
-      - ./mariadb/replication.cnf:/etc/mysql/conf.d/replication.cnf:ro
-      - mariadb_slave1_data:/var/lib/mysql
-    healthcheck:
-      test: ["CMD-SHELL", "mariadb -h127.0.0.1 -uroot -p\"$$MARIADB_ROOT_PASSWORD\" -e 'SELECT 1' >/dev/null 2>&1"]
-      interval: 5s
-      timeout: 5s
-      retries: 30
-    restart: unless-stopped
-
-  mariadb-slave2:
-    image: quay.io/mariadb-foundation/mariadb-devel:13.1-preview
-    container_name: siem-source-tracker-mariadb-slave2
-    environment:
-      MARIADB_AUTO_UPGRADE: "1"
-      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-mariadb_root_password}
-      MARIADB_REPL_PASSWORD: ${MARIADB_REPL_PASSWORD:-repl_password}
-    depends_on:
-      mariadb-master:
-        condition: service_healthy
-    entrypoint:
-      - sh
-      - -c
-      - >-
-        (
-        until mariadb -h127.0.0.1 -uroot -p"$$MARIADB_ROOT_PASSWORD" -e 'SELECT 1' >/dev/null 2>&1; do sleep 2; done;
-        until mariadb -hmariadb-master -urepl -p"$$MARIADB_REPL_PASSWORD" -e 'SELECT 1' >/dev/null 2>&1; do sleep 2; done;
-        until mariadb -h127.0.0.1 -uroot -p"$$MARIADB_ROOT_PASSWORD" -e "STOP SLAVE; CHANGE MASTER TO MASTER_HOST='mariadb-master', MASTER_USER='repl', MASTER_PASSWORD='$$MARIADB_REPL_PASSWORD', MASTER_USE_GTID=slave_pos; START SLAVE;" &&
-        sleep 3 &&
-        [ "$$(mariadb -h127.0.0.1 -uroot -p"$$MARIADB_ROOT_PASSWORD" -e 'SHOW SLAVE STATUS\G' 2>/dev/null | grep -Ec 'Slave_(IO|SQL)_Running: Yes')" = 2 ];
-        do sleep 5; done
-        ) &
-        exec docker-entrypoint.sh mariadbd --server-id=3
-    volumes:
-      - ./mariadb/replication.cnf:/etc/mysql/conf.d/replication.cnf:ro
-      - mariadb_slave2_data:/var/lib/mysql
     healthcheck:
       test: ["CMD-SHELL", "mariadb -h127.0.0.1 -uroot -p\"$$MARIADB_ROOT_PASSWORD\" -e 'SELECT 1' >/dev/null 2>&1"]
       interval: 5s
@@ -306,29 +205,21 @@ services:
     image: ngmaibulat/usiem-tracker:latest
     container_name: siem-source-tracker-app
     depends_on:
-      mariadb-master:
-        condition: service_healthy
-      postgres:
+      mariadb:
         condition: service_healthy
       redis:
         condition: service_started
       minio:
         condition: service_started
     environment:
-      # The only two DB-connection env vars the app reads (see the app repo's
-      # CLAUDE.md, Environment section): one reachable Postgres server, one
-      # reachable MariaDB server, each a base database. Neither one alone
-      # decides which plane uses which provider — that's a choice made once,
-      # in the browser, by the Initial Configuration Wizard, and stored in the
-      # connection registry; these vars only seed its "use containerized DB"
-      # shortcut for EITHER plane. They're never read again once a connection
-      # is saved — no plane can be silently overridden by the environment.
-      DB_POSTGRES_URL: postgresql://siem:${POSTGRES_PASSWORD:-siem_password}@postgres:5432/siem_source_tracker
-      DB_MARIADB_URL: mysql://siem:${MARIADB_PASSWORD:-siem_password}@mariadb-master:3306/siem_source_tracker
-      # FR-42: the companion Postgres also stages legacy pg_dump restores
-      # (pg_restore needs a real Postgres) — used solely for that, never for
-      # anything else.
-      RESTORE_PG_URL: postgresql://siem:${POSTGRES_PASSWORD:-siem_password}@postgres:5432/postgres
+      # The only DB-connection env var the app reads (see the app repo's
+      # CLAUDE.md, Environment section): a reachable MariaDB server + base
+      # database. It only seeds the Initial Configuration Wizard's "use
+      # containerized DB" shortcut for both planes (control = `<base>_control`);
+      # the wizard stores the choice in the connection registry, and the
+      # variable is never read again once a connection is saved — no plane can
+      # be silently overridden by the environment.
+      DB_MARIADB_URL: mysql://siem:${MARIADB_PASSWORD:-siem_password}@mariadb:3306/siem_source_tracker
       # Optional cache (Redis). Remove to run without it — the app degrades to
       # direct DB reads.
       REDIS_URL: redis://redis:6379
@@ -382,7 +273,7 @@ services:
       # tails squid's logs — the squid_logs volume, mounted read-only below.
       HTTP_PROXY: http://squid:3128
       HTTPS_PROXY: http://squid:3128
-      NO_PROXY: localhost,127.0.0.1,mariadb-master,mariadb-slave1,mariadb-slave2,postgres,redis,meilisearch,minio,nginx,app,squid
+      NO_PROXY: localhost,127.0.0.1,mariadb,mariadb-master,redis,meilisearch,minio,nginx,app,squid
       SQUID_LOG_DIR: /app/squid-logs
       # Search engine: full-text search over source comments and feature
       # requests (the app falls back to a DB substring match when these are
@@ -590,10 +481,11 @@ services:
     restart: unless-stopped
 
 volumes:
-  postgres_data:
+  # Still named for the master it used to be — see the mariadb service.
+  # postgres_data / mariadb_slave1_data / mariadb_slave2_data are gone with
+  # their services; an existing install keeps the orphaned volumes until
+  # `docker volume rm <project>_<name>`, and nothing reads them.
   mariadb_master_data:
-  mariadb_slave1_data:
-  mariadb_slave2_data:
   redis_data:
   meili_data:
   minio_data:

@@ -158,11 +158,10 @@
       # `default/` subdirectory under it — which would change the Compose project
       # name, and with it the prefix on every existing volume.
       #
-      # `mode: preserve` keeps mariadb/init-master/01-init.sh executable. Without
-      # it the file arrives 0644, the MariaDB image's entrypoint silently
-      # declines to run it, and the master comes up with no `repl` account and no
-      # control-plane sandbox database — a failure that surfaces later, on the
-      # slaves, as an authentication error against a user that was never created.
+      # `mode: preserve` keeps mariadb/init/01-init.sh executable. Without it
+      # the file arrives 0644, the MariaDB image's entrypoint silently declines
+      # to run it, and a fresh install comes up with no control-plane database
+      # — a failure that surfaces later, as the app refusing to start.
       #
       # copy rather than synchronize: stock ansible-core, no second collection,
       # and the tree is a few dozen kilobytes of text. The cost is that it copies
@@ -172,7 +171,9 @@
       # for manual TLS setups, since dropped from the lab), which the stack never
       # mounted — nginx reads proxy_conf/proxy_certs, both filled by the wizard.
       # `rm -rf {{ siem_app_dir }}/nginx` on a host deployed before that clears
-      # it; nothing depends on it either way. Written down so the limit is known
+      # it; nothing depends on it either way. The same goes for
+      # mariadb/init-master/ and mariadb/replication.cnf on a host deployed
+      # before the single-node layout: no longer mounted, safe to delete. Written down so the limit is known
       # rather than a surprise.
       - name: The stack files
         ansible.builtin.copy:

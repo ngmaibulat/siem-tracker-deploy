@@ -66,13 +66,11 @@ docker compose down -v   # wipes all three node volumes together and re-bootstra
 |---|---|
 | 80 / 443 | nginx — the only web entry point (proxies to the internal `app:3000`) |
 | 3346 / 3347 / 3348 | mariadb-node1 / node2 / node3 |
-| 5445 | postgres (FR-42 restore-helper only) |
 
 ## Notes
 
 - The cluster runs `mariadb:13.0.1-rc`, not the 13.1 preview the other labs use: no current 13.1 build (preview or rolling, any variant) ships a working Galera provider library. Re-pin to 13.1 once a Galera-capable build exists.
-- No `DB_POSTGRES_URL` is set: the control plane, if the wizard assigns it MariaDB, derives from the same backend as `siem_source_tracker_control`, keeping this lab focused on its own cluster topology (unlike `../default`, which offers a separate Postgres candidate).
-- `postgres` is not part of the cluster/routing topology — it exists solely as the FR-42 restore-helper for staging legacy pg_dump restores.
+- Both planes live on the cluster: the control plane derives `siem_source_tracker_control` from `DB_MARIADB_URL` on the same backend (created by `init/01-init.sh`), so it is replicated along with the domain plane.
 - No mail catcher: outbound mail needs a real server — the wizard configures an HTTP API endpoint, and `/admin/smtp` takes either transport.
 - `minio` backs the uploaded binaries — the rich-text editor's pasted images and the GeoIP `.mmdb` behind enrichment (`S3_*` env vars on `app`); internal-only, never published — the app degrades gracefully if it's down (paste-upload disabled, GeoIP enrichment reports itself unavailable).
 - `scheduler` backs FR-46 scheduled report delivery — a thin Bun trigger (`ngmaibulat/usiem-scheduler` image) that polls the app's `/api/scheduler/config` and fires due jobs via `/api/scheduler/run`; no business logic, DB access, or SMTP credentials live in it. `SCHEDULER_TOKEN` in `.env` is optional — these two routes are only reachable over the internal compose network (nginx blocks `/api/scheduler/*` on the public listener), so no token is required for a normal deployment; set one for defense-in-depth.

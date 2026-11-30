@@ -8,10 +8,8 @@ set -e
 # `siem` user full rights on it. This script adds the two things that
 # bootstrap can't:
 #
-#   - a control-plane database on this server (`<base>_control`, derived from
-#     DB_MARIADB_URL — unused unless the wizard is pointed at MariaDB for the
-#     control plane instead of the companion postgres service; created so
-#     that option is available too)
+#   - the control-plane database on this server (`<base>_control`, derived
+#     from DB_MARIADB_URL)
 #   - the replication account each slave's entrypoint authenticates with
 #
 # Replicates down to both slaves automatically once they attach, so they need
