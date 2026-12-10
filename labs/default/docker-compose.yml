@@ -74,6 +74,19 @@ services:
       MARIADB_DATABASE: siem_source_tracker
       MARIADB_USER: siem
       MARIADB_PASSWORD: ${MARIADB_PASSWORD:-siem_password}
+    # FR-163: the error log goes to a FILE on the mariadb_logs volume (stderr
+    # by default, which the app cannot tail), shared read-only with the app for
+    # /admin/logs and `tracker logs mariadb`. Touched, chowned and made
+    # world-readable first, so the app's non-root user can read it.
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        mkdir -p /var/log/mysql &&
+        touch /var/log/mysql/mariadb.err &&
+        chown mysql:mysql /var/log/mysql/mariadb.err &&
+        chmod 755 /var/log/mysql && chmod 644 /var/log/mysql/mariadb.err;
+        exec docker-entrypoint.sh mariadbd --log_error=/var/log/mysql/mariadb.err
     networks:
       default:
         aliases:
@@ -82,6 +95,11 @@ services:
       - ./mariadb/server.cnf:/etc/mysql/conf.d/server.cnf:ro
       - ./mariadb/init:/docker-entrypoint-initdb.d:ro
       - mariadb_master_data:/var/lib/mysql
+      - type: volume
+        source: mariadb_logs
+        target: /var/log/mysql
+        volume:
+          nocopy: true
     healthcheck:
       test: ["CMD-SHELL", "mariadb -h127.0.0.1 -uroot -p\"$$MARIADB_ROOT_PASSWORD\" -e 'SELECT 1' >/dev/null 2>&1"]
       interval: 5s
@@ -275,6 +293,8 @@ services:
       HTTPS_PROXY: http://squid:3128
       NO_PROXY: localhost,127.0.0.1,mariadb,mariadb-master,redis,meilisearch,minio,nginx,app,squid
       SQUID_LOG_DIR: /app/squid-logs
+      # FR-163: the MariaDB error log — the mariadb_logs volume, read-only below.
+      MARIADB_LOG_DIR: /app/mariadb-logs
       # Search engine: full-text search over source comments and feature
       # requests (the app falls back to a DB substring match when these are
       # unset or Meilisearch is unreachable). After first enabling on an
@@ -324,6 +344,8 @@ services:
       - nginx_logs:/app/nginx-logs:ro
       # Squid's log files (see the squid service), read-only — same contract.
       - squid_logs:/app/squid-logs:ro
+      # MariaDB's error log (see the mariadb service), read-only — same contract.
+      - mariadb_logs:/app/mariadb-logs:ro
       # Reserved for future file logging; the app logs to stdout today.
       - app_logs:/app/logs
     # No published ports — the app is reached only through nginx. The image's
@@ -500,4 +522,6 @@ volumes:
   # squid ⇄ app shared: squid writes its access/cache logs, the app's admin
   # log viewer reads them (read-only).
   squid_logs:
+  # mariadb ⇄ app shared: the MariaDB error log (FR-163), read-only on the app side.
+  mariadb_logs:
   app_logs:
