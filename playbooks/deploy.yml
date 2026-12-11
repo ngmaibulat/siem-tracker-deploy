@@ -195,6 +195,71 @@
       # Written unconditionally, so the file on the host is always what vars.yml
       # plus the run's -e say it should be. Hand edits on the target do not
       # survive a deploy — that is the point of having one source.
+      # --- ngm-db on the host (siem_db_backend: ngm-db-host) ----------------
+      #
+      # The guard comes first and runs for every backend: on a host that has
+      # ngm-db installed, `container` would bring the old mariadb back and drop
+      # the app's ngm-db wiring (extra_hosts, CA mount), and the app would boot
+      # unable to reach the database its registry names. A deploy from a
+      # machine whose inventory lacks the host var must fail here, not there.
+      - name: Is ngm-db installed on the host
+        ansible.builtin.stat:
+            path: /etc/ngm-db/my.cnf
+        register: siem_ngm_db_cnf
+        tags: [deploy]
+
+      - name: The database backend matches the host
+        ansible.builtin.assert:
+            that:
+                - siem_db_backend in ['container', 'ngm-db-host']
+                - siem_db_backend == 'ngm-db-host' or not siem_ngm_db_cnf.stat.exists
+                - siem_db_backend == 'container' or siem_ngm_db_cnf.stat.exists
+            fail_msg: >-
+                siem_db_backend is {{ siem_db_backend }}, and ngm-db is
+                {{ 'installed' if siem_ngm_db_cnf.stat.exists else 'not installed' }}
+                on this host. Set siem_db_backend=ngm-db-host for it in
+                inventory.txt (or install ngm-db first) — see README.md,
+                "ngm-db on the host".
+        tags: [deploy]
+
+      - name: ngm-db is running and its CA is in place
+        ansible.builtin.command: systemctl is-active ngm-db
+        changed_when: false
+        when: siem_db_backend == 'ngm-db-host'
+        tags: [deploy]
+
+      - name: ngm-db's CA
+        ansible.builtin.stat:
+            path: /etc/ngm-db/tls/ca.pem
+        register: siem_ngm_db_ca
+        failed_when: not siem_ngm_db_ca.stat.exists
+        when: siem_db_backend == 'ngm-db-host'
+        tags: [deploy]
+
+      - name: The ngmdb group (read access to /var/log/ngm-db for /admin/logs)
+        ansible.builtin.getent:
+            database: group
+            key: ngmdb
+        when: siem_db_backend == 'ngm-db-host'
+        tags: [deploy]
+
+      - name: Its gid, for the app container's group_add
+        ansible.builtin.set_fact:
+            siem_ngm_db_log_gid: "{{ ansible_facts.getent_group.ngmdb[1] }}"
+        when: siem_db_backend == 'ngm-db-host'
+        tags: [deploy]
+
+      # /admin/logs reads `mariadb.err` (FR-163); ngm-db writes error.log.
+      # Relative, so it resolves inside the container's read-only mount too.
+      - name: mariadb.err → error.log
+        ansible.builtin.file:
+            src: error.log
+            dest: /var/log/ngm-db/mariadb.err
+            state: link
+            force: true
+        when: siem_db_backend == 'ngm-db-host'
+        tags: [deploy]
+
       - name: The stack .env
         ansible.builtin.template:
             src: env.j2
@@ -225,6 +290,7 @@
         community.docker.docker_compose_v2:
             project_src: "{{ siem_app_dir }}"
             project_name: "{{ siem_compose_project }}"
+            files: "{{ siem_compose_files }}"
             state: present
             pull: always
             remove_orphans: true
@@ -259,6 +325,7 @@
         community.docker.docker_compose_v2:
             project_src: "{{ siem_app_dir }}"
             project_name: "{{ siem_compose_project }}"
+            files: "{{ siem_compose_files }}"
             services: [nginx]
             state: restarted
         when: siem_compose.changed | default(false)

@@ -1,0 +1,63 @@
+# ngm-db on the HOST instead of the mariadb container (app FR-117).
+#
+# Opt-in override, used ON TOP of docker-compose.yml:
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.ngm-db.yml   (in .env)
+#
+# The playbook writes that line when `siem_db_backend: ngm-db-host` is set for
+# the host (see playbooks/README.md, "ngm-db on the host"); a hand-run
+# `docker compose ...` in the stack directory then sees the same stack.
+#
+# The host runs ngm-db (our MariaDB distribution, installed from its .deb as the
+# `ngm-db` systemd unit) and must provide:
+#   - ngm-db listening on this network's gateway, 172.18.0.1:3306 (and loopback)
+#     — never 0.0.0.0, the stack's hosts are not assumed to be firewalled;
+#   - its CA at /etc/ngm-db/tls/ca.pem, the server certificate carrying
+#     `DNS:ngm-db` (ngm-db refuses plaintext TCP: TLS 1.3, require_secure_transport);
+#   - the `siem` account on 172.18.% (REQUIRE SSL) and both databases;
+#   - /var/log/ngm-db/mariadb.err → error.log (the name /admin/logs reads), and
+#     NGM_DB_LOG_GID = the host's `ngmdb` gid in .env (the dir is 0750 ngmdb).
+#
+# The connection itself is NOT decided here: the app connects to whatever the
+# connection registry names. Moving an existing install means re-pointing both
+# registry rows at `ngm-db` with TLS mode verify-ca (app repo:
+# scripts/registry-repoint-db.ts) after loading the data — see the README.
+services:
+  # Not started. Its volume (mariadb_master_data) is kept untouched as the
+  # rollback copy: the base file still declares it, nothing here removes it.
+  mariadb:
+    profiles: ["container-db"]
+
+  app:
+    depends_on: !override
+      redis:
+        condition: service_started
+      minio:
+        condition: service_started
+    extra_hosts:
+      - "ngm-db:172.18.0.1"
+    # Read access to /var/log/ngm-db (0750 ngmdb:ngmdb) for /admin/logs.
+    group_add:
+      - "${NGM_DB_LOG_GID:?set NGM_DB_LOG_GID to the host's ngmdb gid}"
+    environment:
+      # Wizard seed + the Prisma CLI only; the running app reads the registry.
+      # The password is optional here for that reason (NGM_DB_PASSWORD).
+      DB_MARIADB_URL: mysql://siem:${NGM_DB_PASSWORD:-}@ngm-db:3306/siem_source_tracker?sslaccept=strict&sslcert=/run/ngm-db/ca.pem
+      # Verified TLS for every registry connection whose TLS mode is unset or
+      # verify-ca, and for mariadb-dump in the nightly full backup (FR-95).
+      DB_TLS_CA: /run/ngm-db/ca.pem
+      NO_PROXY: localhost,127.0.0.1,ngm-db,mariadb,mariadb-master,redis,meilisearch,minio,nginx,app,squid
+    volumes:
+      - /etc/ngm-db/tls/ca.pem:/run/ngm-db/ca.pem:ro
+      # Replaces the mariadb_logs volume at the same target (compose merges
+      # service volumes by target path).
+      - /var/log/ngm-db:/app/mariadb-logs:ro
+
+# Pinned, because ngm-db binds the gateway address: a network recreated on
+# another subnet would leave the app with nothing to connect to.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.18.0.0/16
+          gateway: 172.18.0.1

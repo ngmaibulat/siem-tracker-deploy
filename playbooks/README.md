@@ -124,6 +124,43 @@ It fetches archives and sidecars, then verifies each one locally with `sha256sum
 
 Restoring is a manual procedure today — see the app repo's `docs/fr/FR-95.md`. Having backups is not the same as having tested restores; rehearse one somewhere that is not production.
 
+## ngm-db on the host
+
+A host can run its database as **ngm-db** (our MariaDB distribution, app FR-117)
+installed from the `.deb` as the `ngm-db` systemd unit, instead of the `mariadb`
+container. Set it per host in `inventory.txt`:
+
+```
+<prod-host> ansible_user=root siem_db_backend=ngm-db-host
+```
+
+The deploy then layers `labs/default/docker-compose.ngm-db.yml` over the base
+file (and writes `COMPOSE_FILE=` into `.env`, so a hand-run `docker compose`
+in the stack directory sees the same stack), reads the host's `ngmdb` gid for
+the app's read access to `/var/log/ngm-db`, and links `mariadb.err → error.log`
+there for `/admin/logs`. It **refuses** to run with the default `container` on a
+host where `/etc/ngm-db/my.cnf` exists, because that would restart the old
+container and strip the app's ngm-db wiring while its registry still names
+`ngm-db` — an outage, not a rollback.
+
+What the playbook does **not** do: install the package, issue the certificate,
+create the `siem` account, or move data. The host contract is in the override's
+header comment: ngm-db listening on `127.0.0.1` and the network gateway
+`172.18.0.1` only (never `0.0.0.0`), its CA at `/etc/ngm-db/tls/ca.pem` with
+`DNS:ngm-db` on the server certificate, `siem@'172.18.%'` with `REQUIRE SSL`,
+and a systemd drop-in ordering it after `docker.service` with
+`Restart=on-failure` (the gateway address exists only once Docker is up).
+
+Moving an existing install, with the app and scheduler stopped: dump both
+databases from the container, load them into ngm-db, compare row counts table
+by table, then re-point both registry rows on a copy of
+`/app/data/registry.sqlite` with the app repo's `scripts/registry-repoint-db.ts`
+(`DB_HOST=ngm-db`, `DB_SSL_MODE=verify-ca`) and copy it back. Then
+`docker compose --profile container-db down` (no `-v`: the old volume is the
+rollback copy) and `up -d` with the override — the network is recreated on the
+pinned subnet, so restart `ngm-db` once it exists. Rollback: put the saved
+registry back, drop the override (`siem_db_backend` and the `.env` lines), `up -d`.
+
 ## What this does not do, on purpose
 
 **It does not take a backup before deploying.** The legacy `../scripts/deploy_app.sh` takes a `mariadb-dump` of both planes before pulling, which reads as a safety net and is not one: a dump left on the same host, without the connection registry (which holds the key the control plane's secrets are encrypted with) or any uploaded object, is not a backup of the install. What replaced it is the app's own nightly full backup (FR-95) plus `./deploy.sh backups` — see Backups below. A deploy does not trigger one, deliberately: the useful backup is last night's, taken from a quiet system, not one raced against the pull.

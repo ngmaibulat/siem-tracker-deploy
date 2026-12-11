@@ -42,6 +42,19 @@ siem_app_dir: /opt/siem-source-tracker
 #   docker volume ls | grep _app_data
 siem_compose_project: "{{ siem_app_dir | basename }}"
 
+# Where the database runs (app FR-117).
+#   container   — the `mariadb` service in docker-compose.yml (the default, and
+#                 what a fresh install gets);
+#   ngm-db-host — ngm-db installed on the host from its .deb as the `ngm-db`
+#                 systemd unit; docker-compose.ngm-db.yml is layered on top.
+# Set it per host in inventory.txt (`siem_db_backend=ngm-db-host`), not here:
+# it describes a machine, and deploy.yml refuses to run `container` on a host
+# that has ngm-db installed. See README.md, "ngm-db on the host".
+siem_db_backend: container
+siem_compose_files: >-
+    {{ ['docker-compose.yml']
+       + (['docker-compose.ngm-db.yml'] if siem_db_backend == 'ngm-db-host' else []) }}
+
 # --- the stack's .env ------------------------------------------------------
 #
 # Everything in this section is OPTIONAL and every key is undefined by default.
