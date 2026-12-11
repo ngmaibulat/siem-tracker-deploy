@@ -50,10 +50,14 @@ siem_compose_project: "{{ siem_app_dir | basename }}"
 # Set it per host in inventory.txt (`siem_db_backend=ngm-db-host`), not here:
 # it describes a machine, and deploy.yml refuses to run `container` on a host
 # that has ngm-db installed. See README.md, "ngm-db on the host".
-siem_db_backend: container
+#
+# Deliberately NOT defined here: vars_files outrank inventory host vars, so a
+# default in this file would silently override the host's own setting. Every
+# reader applies `| default('container')` instead — siem_db_backend_effective.
+siem_db_backend_effective: "{{ siem_db_backend | default('container') }}"
 siem_compose_files: >-
     {{ ['docker-compose.yml']
-       + (['docker-compose.ngm-db.yml'] if siem_db_backend == 'ngm-db-host' else []) }}
+       + (['docker-compose.ngm-db.yml'] if siem_db_backend_effective == 'ngm-db-host' else []) }}
 
 # --- the stack's .env ------------------------------------------------------
 #

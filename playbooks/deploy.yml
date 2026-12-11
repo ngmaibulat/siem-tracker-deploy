@@ -211,11 +211,11 @@
       - name: The database backend matches the host
         ansible.builtin.assert:
             that:
-                - siem_db_backend in ['container', 'ngm-db-host']
-                - siem_db_backend == 'ngm-db-host' or not siem_ngm_db_cnf.stat.exists
-                - siem_db_backend == 'container' or siem_ngm_db_cnf.stat.exists
+                - siem_db_backend_effective in ['container', 'ngm-db-host']
+                - siem_db_backend_effective == 'ngm-db-host' or not siem_ngm_db_cnf.stat.exists
+                - siem_db_backend_effective == 'container' or siem_ngm_db_cnf.stat.exists
             fail_msg: >-
-                siem_db_backend is {{ siem_db_backend }}, and ngm-db is
+                siem_db_backend is {{ siem_db_backend_effective }}, and ngm-db is
                 {{ 'installed' if siem_ngm_db_cnf.stat.exists else 'not installed' }}
                 on this host. Set siem_db_backend=ngm-db-host for it in
                 inventory.txt (or install ngm-db first) — see README.md,
@@ -225,7 +225,7 @@
       - name: ngm-db is running and its CA is in place
         ansible.builtin.command: systemctl is-active ngm-db
         changed_when: false
-        when: siem_db_backend == 'ngm-db-host'
+        when: siem_db_backend_effective == 'ngm-db-host'
         tags: [deploy]
 
       - name: ngm-db's CA
@@ -233,20 +233,20 @@
             path: /etc/ngm-db/tls/ca.pem
         register: siem_ngm_db_ca
         failed_when: not siem_ngm_db_ca.stat.exists
-        when: siem_db_backend == 'ngm-db-host'
+        when: siem_db_backend_effective == 'ngm-db-host'
         tags: [deploy]
 
       - name: The ngmdb group (read access to /var/log/ngm-db for /admin/logs)
         ansible.builtin.getent:
             database: group
             key: ngmdb
-        when: siem_db_backend == 'ngm-db-host'
+        when: siem_db_backend_effective == 'ngm-db-host'
         tags: [deploy]
 
       - name: Its gid, for the app container's group_add
         ansible.builtin.set_fact:
             siem_ngm_db_log_gid: "{{ ansible_facts.getent_group.ngmdb[1] }}"
-        when: siem_db_backend == 'ngm-db-host'
+        when: siem_db_backend_effective == 'ngm-db-host'
         tags: [deploy]
 
       # /admin/logs reads `mariadb.err` (FR-163); ngm-db writes error.log.
@@ -257,7 +257,7 @@
             dest: /var/log/ngm-db/mariadb.err
             state: link
             force: true
-        when: siem_db_backend == 'ngm-db-host'
+        when: siem_db_backend_effective == 'ngm-db-host'
         tags: [deploy]
 
       - name: The stack .env
