@@ -161,6 +161,58 @@ rollback copy) and `up -d` with the override — the network is recreated on the
 pinned subnet, so restart `ngm-db` once it exists. Rollback: put the saved
 registry back, drop the override (`siem_db_backend` and the `.env` lines), `up -d`.
 
+### Upgrading the ngm-db package
+
+By hand, like the install: copy the `.deb`s (from the ngm-db repo's `dist/`) to
+the host and `dpkg -i ngm-db_<ver>_amd64.deb ngm-db-webui_<ver>_amd64.deb`.
+The package's postinst restarts `ngm-db` and runs `mariadb-upgrade` itself
+(about 20 s of database downtime); the app's pool reconnects with no action.
+Before it: dump both databases with the *installed* client and tar
+`/etc/ngm-db` plus `/etc/systemd/system/ngm-db.service.d`, and keep the
+previous `.deb`s beside them, since a downgrade is the same `dpkg -i`. After it:
+`/api/health`, the app log, and `ss -ltn | grep 3306` (both addresses). The
+2026-12-11 upgrade 13.1.2-10 → -11 kept its kit in `/root/ngm-db-upgrade-11/`.
+From -11 on, the host has no `mariadb-dump`/`mariadb-import`/`mariadb-binlog`
+(`ngm-dbctl backup` replaced them); the app's nightly backup is unaffected,
+because it dumps with its container's own client.
+
+### ngm-db's own database backup (trial, since 2026-12-11)
+
+Beside the app's nightly archive, ngm-db makes a logical backup of the two
+tracker databases. It is a schedule of the ngm-db web UI, kept in
+`/etc/ngm-db/backup.json` on the host, **not** in this repo and not applied by
+the playbook. Recreate it on a rebuilt host through the web UI's Backups page
+(or `PUT /api/backups/schedules`):
+
+```json
+{"schedules": [{"name": "tracker-logical", "enabled": true, "kind": "logical",
+  "databases": ["siem_source_tracker", "siem_source_tracker_control"],
+  "every": "daily", "at": "01:00", "keep": 14}]}
+```
+
+It runs at 01:00 host time (UTC), one hour after the app's 03:00 Moscow / 00:00
+UTC archive, through the web UI's agent as root, which logs in over the local
+socket, so it needs no `backup enable`, no binlog setting and no account of its
+own. A failed run raises the web UI's `alert.backup`. The repository is
+`/var/lib/ngm-db-backup/logical` (deduplicated: about 2.6 MB per run today).
+Check and restore it on the host:
+
+```bash
+/opt/ngm-db/bin/ngm-dbctl backup list   -kind logical
+/opt/ngm-db/bin/ngm-dbctl backup verify -kind logical
+```
+
+`ngm-dbctl backup load -repo <dir> -backup <id>` recreates **both databases
+under their own names**: never run it against the production server. Rehearse
+it on a copy of the repository in a throwaway ngm-db (the first run was
+restored that way: 145 tables, row counts identical to production).
+
+It is **database-only**. It holds neither the connection registry (and its
+`app.secret`) nor the uploaded objects, so it can at most replace the database
+part of the app's archive, never the archive. `./deploy.sh backups` does not
+fetch it. Once it has proven itself, the plan is to retire only that database
+part (an app-side change, FR-95).
+
 ## What this does not do, on purpose
 
 **It does not take a backup before deploying.** The legacy `../scripts/deploy_app.sh` takes a `mariadb-dump` of both planes before pulling, which reads as a safety net and is not one: a dump left on the same host, without the connection registry (which holds the key the control plane's secrets are encrypted with) or any uploaded object, is not a backup of the install. What replaced it is the app's own nightly full backup (FR-95) plus `./deploy.sh backups` — see Backups below. A deploy does not trigger one, deliberately: the useful backup is last night's, taken from a quiet system, not one raced against the pull.
