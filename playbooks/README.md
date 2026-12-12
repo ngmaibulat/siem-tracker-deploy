@@ -163,6 +163,38 @@ rollback copy) and `up -d` with the override — the network is recreated on the
 pinned subnet, so restart `ngm-db` once it exists. Rollback: put the saved
 registry back, drop the override (`siem_db_backend` and the `.env` lines), `up -d`.
 
+### The cache and the sessions in ngm-db (app FR-184)
+
+The app keeps its cache, burst rate limits and sign-in sessions in the `redis`
+container unless told otherwise. ngm-db's in-memory engine MEMSTORE can hold
+them instead (ngm-db 13.1.2-12 or newer, app 0.4.140 or newer). Two steps:
+
+1. On the host, load the engine: create `/etc/ngm-db/conf.d/50-tracker-engines.cnf`
+   and restart `ngm-db`.
+
+   ```ini
+   [mariadbd]
+   plugin_maturity = experimental
+   plugin_load_add = ha_memstore
+   memstore_memory_limit = 256M
+   ```
+
+2. On the host's line in `inventory.txt`, `siem_cache_driver=memstore`, then
+   `./deploy.sh update`. Like `siem_db_backend`, it has no default in `vars.yml`.
+
+Everyone is signed out by the change, and again by **every later restart of
+ngm-db**: MEMSTORE keeps nothing on disk. The engine is marked experimental; if
+it crashes, the whole database restarts with it, not just the cache.
+
+With `memstore` (or `none`) the deploy no longer starts the `redis` container
+(`docker-compose.no-redis.yml`), but it does not stop a running one: once the
+switch looks good, `docker stop siem-source-tracker-redis`.
+
+Back to Redis: remove `siem_cache_driver`, `./deploy.sh update`, which starts
+`redis` again on its old volume. Going back to an app image **older than
+0.4.140** also needs `docker exec siem-source-tracker-redis redis-cli FLUSHDB`
+first, or sessions revoked in the meantime come back to life.
+
 ### Upgrading the ngm-db package
 
 By hand, like the install: copy the `.deb`s (from the ngm-db repo's `dist/`) to
@@ -231,8 +263,9 @@ it belongs in the inventory and not in `vars.yml`.
 
 - With ufw on, the containers need a rule to reach the host:
   `ufw allow from 172.18.0.0/16 to 172.18.0.1 port 3128 proto tcp`.
-- Squid keeps running, unused. To go back, remove the variable and run
-  `./deploy.sh update`.
+- The deploy then no longer starts `squid` (`docker-compose.no-squid.yml`), but
+  does not stop a running one: `docker stop siem-source-tracker-squid`. To go
+  back, remove the variable and run `./deploy.sh update`.
 - `/admin/logs` still tails squid's log, which stops growing; the gateway's
   access log is in its own management UI (127.0.0.1:9090 on the host).
 

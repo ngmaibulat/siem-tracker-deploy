@@ -32,6 +32,7 @@ services:
     depends_on: !override
       redis:
         condition: service_started
+        required: false
       minio:
         condition: service_started
     extra_hosts:

@@ -1,0 +1,9 @@
+# The stack without its squid container, for a host with another egress proxy.
+# The playbook adds this file when `siem_egress_proxy` is set
+# (playbooks/README.md, "ngm-webgateway instead of squid").
+#
+# A profile, so `up` does not start the service. It does not stop a container
+# that is already running, and the squid_logs volume is kept for /admin/logs.
+services:
+  squid:
+    profiles: ["squid"]

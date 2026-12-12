@@ -227,6 +227,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_started
+        # Not required: docker-compose.no-redis.yml switches the service off.
+        required: false
       minio:
         condition: service_started
     environment:
@@ -241,6 +243,11 @@ services:
       # Optional cache (Redis). Remove to run without it — the app degrades to
       # direct DB reads.
       REDIS_URL: redis://redis:6379
+      # Where the cache, the burst limits and the sessions live (app FR-184):
+      # redis | memstore | none. Blank = redis, because REDIS_URL is set.
+      # `memstore` is ngm-db's own engine and needs ngm-db with ha_memstore
+      # loaded; REDIS_URL is then ignored. Changing it signs everyone out once.
+      CACHE_DRIVER: ${CACHE_DRIVER:-}
       # No mail env var of any kind: mail configuration lives in the DB
       # (SmtpServer rows). The Initial Configuration Wizard sets up an
       # API-transport server (endpoint + token + sender); direct SMTP is added
@@ -290,7 +297,7 @@ services:
       # intra-stack HTTP direct. SQUID_LOG_DIR is where the admin log viewer
       # tails squid's logs — the squid_logs volume, mounted read-only below.
       # EGRESS_PROXY (.env) points the app at another proxy instead, e.g.
-      # ngm-webgateway on the host; squid keeps running as the way back.
+      # ngm-webgateway on the host (docker-compose.no-squid.yml then drops squid).
       HTTP_PROXY: ${EGRESS_PROXY:-http://squid:3128}
       HTTPS_PROXY: ${EGRESS_PROXY:-http://squid:3128}
       NO_PROXY: localhost,127.0.0.1,mariadb,mariadb-master,redis,meilisearch,minio,nginx,app,squid
