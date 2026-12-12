@@ -531,7 +531,7 @@
                 - ""
                 - "The wizard's TLS step writes cert.pem + key.pem into the"
                 - "proxy_certs volume and the real nginx config into proxy_conf."
-                - "{{ 'ngm-rproxy serves this host: run ./deploy.sh rproxy after every renewal.' if siem_nginx_replaced | bool
+                - "{{ 'ngm-rproxy serves this host: without ACME of its own, run ./deploy.sh rproxy after every renewal.' if siem_nginx_replaced | bool
                   else 'nginx adopts both on its own within 15s, after a renewal too.' }}"
                 - ""
                 - "On an EXISTING install this was an update: the app migrated"

@@ -388,8 +388,14 @@ itself is by hand, once, on a host that already ran with port 444:
    `ngm-rproxy ctl --direct apply FILE`. The proxy refuses ports that are taken.
 3. Set `siem_rproxy_port=443` in `inventory.txt` and run `./deploy.sh update`.
 
-- **The certificate**: the app still renews it, 30 days before it expires, but
-  the proxy gets it only from `./deploy.sh rproxy` (or any deploy).
+- **The certificate**: let the proxy get its own. In its configuration set
+  `acme_directory` (`https://acme-v02.api.letsencrypt.org/directory`) and
+  `acme_email`, and `acme: true` on the route; then
+  `ngm-rproxy cert default acme-ROUTE`. It renews that one itself
+  (`ngm-rproxy ctl --direct acme`), and the deploy stops importing the app's.
+  Without this, the proxy gets the app's renewed certificate only from
+  `./deploy.sh rproxy` (or any deploy).
+- The app goes on renewing its own copy, which is what nginx would need again.
 - The proxy needs no restart when the app container is replaced: it connects to
   `127.0.0.1`, not to a container address.
 - `/admin/logs` still tails nginx's log, which stops growing; the proxy's access

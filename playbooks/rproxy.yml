@@ -324,6 +324,9 @@
       # read. Every run compares, so a renewal reaches the proxy with the next
       # deploy, and not before. Taken from the app's side of the volumes: it is
       # there with and without an nginx container.
+      #
+      # Not once the proxy has a certificate of its own through ACME: it renews
+      # that one itself, and --default would put the app's in front of it.
 
       - name: A private directory for the certificate
         ansible.builtin.tempfile:
@@ -366,8 +369,9 @@
                   {{ '--allow-untrusted' if siem_rproxy_allow_untrusted | default(false) | bool else '' }}
               register: siem_rproxy_import
               when: >-
-                  siem_rproxy_cert_old.stdout != siem_rproxy_cert_new.stat.checksum
-                  or siem_rproxy_certs.stdout is not search('(?m)^' ~ siem_rproxy_cert ~ '\s')
+                  siem_rproxy_certs.stdout is not search('(?m)^acme-\S+\s+\S+\s+acme\s+active\s')
+                  and (siem_rproxy_cert_old.stdout != siem_rproxy_cert_new.stat.checksum
+                  or siem_rproxy_certs.stdout is not search('(?m)^' ~ siem_rproxy_cert ~ '\s'))
               changed_when: true
 
             - name: Remember which one it was
