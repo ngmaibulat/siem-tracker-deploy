@@ -55,13 +55,17 @@ siem_compose_project: "{{ siem_app_dir | basename }}"
 # default in this file would silently override the host's own setting. Every
 # reader applies `| default('container')` instead — siem_db_backend_effective.
 siem_db_backend_effective: "{{ siem_db_backend | default('container') }}"
+# ngm-rproxy on 443 has 80 as well, so the stack's nginx is left out. One switch,
+# not two: nginx and the proxy can then never both claim the ports.
+siem_nginx_replaced: "{{ siem_rproxy_port | default(0) | int == 443 }}"
 siem_compose_files: >-
     {{ ['docker-compose.yml']
        + (['docker-compose.ngm-db.yml'] if siem_db_backend_effective == 'ngm-db-host' else [])
        + (['docker-compose.no-redis.yml'] if siem_cache_driver | default('') in ['memstore', 'none'] else [])
        + (['docker-compose.no-meilisearch.yml'] if siem_search_driver | default('') in ['searchstore', 'none'] else [])
        + (['docker-compose.no-squid.yml'] if siem_egress_proxy is defined else [])
-       + (['docker-compose.rproxy.yml'] if siem_app_loopback_port is defined else []) }}
+       + (['docker-compose.rproxy.yml'] if siem_app_loopback_port is defined else [])
+       + (['docker-compose.no-nginx.yml'] if siem_nginx_replaced | bool else []) }}
 
 # --- the stack's .env ------------------------------------------------------
 #

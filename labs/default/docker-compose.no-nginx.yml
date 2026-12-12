@@ -1,0 +1,10 @@
+# The stack without its nginx container, for a host where ngm-rproxy has ports
+# 80 and 443. The playbook adds this file when `siem_rproxy_port` is 443
+# (playbooks/README.md, "ngm-rproxy instead of nginx").
+#
+# A profile, so `up` does not start the service. It does not stop a container
+# that is already running. The proxy_conf and proxy_certs volumes are kept, and
+# the app still writes them: the certificate it renews is taken from there.
+services:
+  nginx:
+    profiles: ["nginx"]

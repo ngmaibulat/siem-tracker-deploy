@@ -328,7 +328,7 @@
             files: "{{ siem_compose_files }}"
             services: [nginx]
             state: restarted
-        when: siem_compose.changed | default(false)
+        when: siem_compose.changed | default(false) and not siem_nginx_replaced | bool
         tags: [deploy]
 
   post_tasks:
@@ -380,6 +380,8 @@
       - name: Wait for the stack to answer
         ansible.builtin.uri:
             url: http://127.0.0.1/
+            # ngm-rproxy answers 404 to a name it has no route for; nginx takes any.
+            headers: "{{ {'Host': inventory_hostname} if siem_nginx_replaced | bool else {} }}"
             follow_redirects: none
             status_code: [200, 301, 302, 303, 307, 308]
         register: siem_health
@@ -421,6 +423,7 @@
       - name: Wait for the proxy to reach the app over TLS
         ansible.builtin.uri:
             url: https://127.0.0.1/
+            headers: "{{ {'Host': inventory_hostname} if siem_nginx_replaced | bool else {} }}"
             validate_certs: false
             follow_redirects: none
             status_code: [200, 301, 302, 303, 307, 308]
@@ -438,6 +441,7 @@
                 - "The TLS probe returned {{ siem_tls_health.status | default('no status at all') }}"
                 - "for https://127.0.0.1/ after two minutes."
                 - ""
+                - "{{ 'This host has ngm-rproxy on 443, not nginx: see journalctl -u ngm-rproxy. The rest is about nginx.' if siem_nginx_replaced | bool else '' }}"
                 - "On a 5xx the usual cause is a stale upstream address: the app"
                 - "container was replaced and nginx is still proxying to the IP it"
                 - "resolved at config-parse time. On the host:"
@@ -527,8 +531,8 @@
                 - ""
                 - "The wizard's TLS step writes cert.pem + key.pem into the"
                 - "proxy_certs volume and the real nginx config into proxy_conf."
-                - "nginx adopts both on its own within 15s — nothing to run by"
-                - "hand, and nothing to redo when the certificate renews."
+                - "{{ 'ngm-rproxy serves this host: run ./deploy.sh rproxy after every renewal.' if siem_nginx_replaced | bool
+                  else 'nginx adopts both on its own within 15s, after a renewal too.' }}"
                 - ""
                 - "On an EXISTING install this was an update: the app migrated"
                 - "its own schema at startup, before serving traffic. Nothing"

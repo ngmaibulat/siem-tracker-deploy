@@ -1,17 +1,18 @@
 ---
-# ngm-rproxy on the host, beside the stack's nginx: installs it, sets it up once,
-# and upgrades it to the latest build on every later run.
+# ngm-rproxy on the host, beside the stack's nginx or instead of it: installs it,
+# sets it up once, and upgrades it to the latest build on every later run.
 #
 #   ./deploy.sh rproxy           this playbook alone
 #   ./deploy.sh deploy | update  imports it, after the stack itself
 #
 # Only for hosts whose inventory line has `siem_rproxy_port`; every other host
-# leaves the play at once. See README.md, "ngm-rproxy beside nginx".
+# leaves the play at once. See README.md, "ngm-rproxy beside nginx". With port 443
+# the proxy has 80 too and the stack runs no nginx ("ngm-rproxy instead of nginx").
 #
 # What is done ONCE and never again: the passwords, the bootstrap file and the
 # proxy's configuration (listener, route, rule). After that the configuration
 # belongs to the proxy's admin UI, and a deploy must not put an old one back.
-# What every run does: the package, the schema, nginx's certificate if it changed.
+# What every run does: the package, the schema, the app's certificate if it changed.
 #
 # nginx, the app and the ngm-db service are not restarted by anything here.
 - name: ngm-rproxy beside nginx
@@ -25,7 +26,7 @@
       siem_rproxy_admin: "127.0.0.1:{{ siem_rproxy_admin_port | default(9091) }}"
       siem_rproxy_cert: tracker
       siem_rproxy_cert_mark: /etc/ngm-rproxy/siem-nginx-cert.sha256
-      siem_nginx_container: "{{ siem_compose_project }}-nginx"
+      siem_app_container: "{{ siem_compose_project }}-app"
       siem_ngm_db_client: /opt/ngm-db/bin/mariadb
 
   tasks:
@@ -317,10 +318,12 @@
         changed_when: "'applied ' in siem_rproxy_migrate.stdout"
         tags: [deploy]
 
-      # --- nginx's certificate ---------------------------------------------
+      # --- the app's certificate --------------------------------------------
       #
-      # The app renews it for nginx only. Every run compares, so a renewal
-      # reaches the proxy with the next deploy, and not before.
+      # The app renews it into the proxy_certs volume, which the proxy does not
+      # read. Every run compares, so a renewal reaches the proxy with the next
+      # deploy, and not before. Taken from the app's side of the volumes: it is
+      # there with and without an nginx container.
 
       - name: A private directory for the certificate
         ansible.builtin.tempfile:
@@ -330,12 +333,12 @@
         changed_when: false
         tags: [deploy]
 
-      - name: Certificate and configuration from nginx
+      - name: Certificate and configuration from the app
         tags: [deploy]
         block:
-            - name: nginx's files
-              ansible.builtin.command: docker cp {{ siem_nginx_container }}:/etc/nginx/{{ item }} {{ siem_rproxy_tmp.path }}/
-              loop: [conf.d/app.conf, certs/cert.pem, certs/key.pem]
+            - name: The files the app writes for nginx
+              ansible.builtin.command: docker cp {{ siem_app_container }}:/app/{{ item }} {{ siem_rproxy_tmp.path }}/
+              loop: [nginx/app.conf, tls/cert.pem, tls/key.pem]
               changed_when: false
 
             - name: The certificate's checksum
@@ -388,6 +391,16 @@
                   (siem_rproxy_config.stdout | from_json).routes | default([], true) | length == 0
                   and (siem_rproxy_config.stdout | from_json).listeners | default([], true) | length == 0
               block:
+                  # make-config.sh leaves out port 80, its redirect and the
+                  # challenges of the app's certificate renewal.
+                  - name: Not straight to 443
+                    ansible.builtin.assert:
+                        that: not siem_nginx_replaced | bool
+                        fail_msg: >-
+                            The proxy has no configuration yet. Start with
+                            siem_rproxy_port=444 and then switch: README.md,
+                            "ngm-rproxy instead of nginx".
+
                   - name: Translate nginx's file
                     ansible.builtin.script:
                         cmd: >-
@@ -468,16 +481,24 @@
         tags: [verify]
 
       # 403 for /api/scheduler/: the app trusts whoever reaches that path, and
-      # nginx refuses it too. The last one is nginx, still doing what it did.
+      # nginx refuses it too. The one on 443 is nginx, still doing what it did,
+      # or the proxy itself. The POST is a form the app must accept as its own:
+      # 405 from a GET-only route. 403 means the app got another Host header, and
+      # then every upload fails while all pages look fine (2026-12-12).
       - name: Answers as expected
         ansible.builtin.command: >-
-            curl -ks -o /dev/null -m 20 -w '%{http_code}'
+            curl -ks -o /dev/null -m 20 -w '%{http_code}' {{ item.form | default('') }}
             --resolve {{ siem_rproxy_host }}:{{ item.port }}:127.0.0.1
             https://{{ siem_rproxy_host }}:{{ item.port }}{{ item.path }}
         loop:
             - { port: "{{ siem_rproxy_port }}", path: /api/health, code: "200" }
             - { port: "{{ siem_rproxy_port }}", path: /api/scheduler/x, code: "403" }
             - { port: 443, path: /api/health, code: "200" }
+            - port: "{{ siem_rproxy_port }}"
+              path: /api/health
+              code: "405"
+              form: >-
+                  -F a=b -H 'Origin: https://{{ siem_rproxy_host }}{{ '' if siem_nginx_replaced | bool else ':' ~ siem_rproxy_port }}'
         loop_control:
             label: "{{ item.port }}{{ item.path }} → {{ item.code }}"
         register: siem_rproxy_answer
@@ -485,6 +506,16 @@
         retries: 12
         delay: 5
         changed_when: false
+        tags: [verify]
+
+      - name: Port 80 sends to HTTPS
+        ansible.builtin.command: >-
+            curl -s -o /dev/null -m 20 -w '%{http_code} %{redirect_url}'
+            --resolve {{ siem_rproxy_host }}:80:127.0.0.1 http://{{ siem_rproxy_host }}/login
+        register: siem_rproxy_http
+        changed_when: false
+        failed_when: siem_rproxy_http.stdout != '301 https://' ~ siem_rproxy_host ~ '/login'
+        when: siem_nginx_replaced | bool
         tags: [verify]
 
       # --- the firewall, last ------------------------------------------------

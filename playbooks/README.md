@@ -350,7 +350,7 @@ the host), and the configuration translated from nginx's own file. It is never
 written again: from then on it belongs to the proxy's admin UI. Changing
 `siem_rproxy_port` or `siem_app_loopback_port` later has to be done there as well.
 
-**Every run**: the package if the build is newer, the schema, and nginx's
+**Every run**: the package if the build is newer, the schema, and the app's
 certificate if it changed. **The app renews the certificate for nginx only**, so
 run `./deploy.sh rproxy` after a renewal, or 444 will serve the old one until it
 expires.
@@ -370,6 +370,34 @@ expires.
   deployed, and no more.
 - To go back: `systemctl disable --now ngm-rproxy` on the host, and take the
   variables out of the inventory.
+
+## ngm-rproxy instead of nginx
+
+`siem_rproxy_port=443` on the host's line means the proxy has 80 **and** 443. The
+deploy then no longer starts `nginx` (`docker-compose.no-nginx.yml`), but does
+not stop a running one, and it does not change the proxy's listeners. The switch
+itself is by hand, once, on a host that already ran with port 444:
+
+1. Add to the proxy's configuration: listeners `http` 80 and `https` 443, the
+   redirect from HTTP, and a route without redirect for
+   `/.well-known/acme-challenge/` (the app renews its certificate through it).
+   `ngm-rproxy import-nginx app.conf` writes all of these. Check that **no other
+   route for the same host** comes first: one made in the admin UI has order 0,
+   no original `Host` header (every upload then gets 403) and a 30 MB limit.
+2. `docker stop siem-source-tracker-nginx`, then at once
+   `ngm-rproxy ctl --direct apply FILE`. The proxy refuses ports that are taken.
+3. Set `siem_rproxy_port=443` in `inventory.txt` and run `./deploy.sh update`.
+
+- **The certificate**: the app still renews it, 30 days before it expires, but
+  the proxy gets it only from `./deploy.sh rproxy` (or any deploy).
+- The proxy needs no restart when the app container is replaced: it connects to
+  `127.0.0.1`, not to a container address.
+- `/admin/logs` still tails nginx's log, which stops growing; the proxy's access
+  log is in its own admin UI.
+- An upgrade of the proxy now interrupts Tracker for some seconds.
+- To go back: `ngm-rproxy ctl --direct rollback VERSION` to a revision without 80
+  and 443 (`ctl --direct revisions`), `docker start siem-source-tracker-nginx`,
+  and `siem_rproxy_port=444` in the inventory.
 
 ## What this does not do, on purpose
 
