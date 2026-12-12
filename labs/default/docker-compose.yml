@@ -289,8 +289,10 @@ services:
       # through the squid service (see its header comment). NO_PROXY keeps
       # intra-stack HTTP direct. SQUID_LOG_DIR is where the admin log viewer
       # tails squid's logs — the squid_logs volume, mounted read-only below.
-      HTTP_PROXY: http://squid:3128
-      HTTPS_PROXY: http://squid:3128
+      # EGRESS_PROXY (.env) points the app at another proxy instead, e.g.
+      # ngm-webgateway on the host; squid keeps running as the way back.
+      HTTP_PROXY: ${EGRESS_PROXY:-http://squid:3128}
+      HTTPS_PROXY: ${EGRESS_PROXY:-http://squid:3128}
       NO_PROXY: localhost,127.0.0.1,mariadb,mariadb-master,redis,meilisearch,minio,nginx,app,squid
       SQUID_LOG_DIR: /app/squid-logs
       # FR-163: the MariaDB error log — the mariadb_logs volume, read-only below.

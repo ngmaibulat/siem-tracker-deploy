@@ -213,6 +213,27 @@ part of the app's archive, never the archive. `./deploy.sh backups` does not
 fetch it. Once it has proven itself, the plan is to retire only that database
 part (an app-side change, FR-95).
 
+## ngm-webgateway instead of squid
+
+By default the app's outbound HTTP/HTTPS goes through the stack's `squid`
+service. To send it through `ngm-webgateway` installed on the host (its .deb),
+set this on the host's line in `inventory.txt`:
+
+```
+siem_egress_proxy=http://172.18.0.1:3128
+```
+
+It becomes `EGRESS_PROXY` in the stack's `.env`, and the app's
+`HTTP_PROXY`/`HTTPS_PROXY`. Like `siem_db_backend`, it describes a machine, so
+it belongs in the inventory and not in `vars.yml`.
+
+- With ufw on, the containers need a rule to reach the host:
+  `ufw allow from 172.18.0.0/16 to 172.18.0.1 port 3128 proto tcp`.
+- Squid keeps running, unused. To go back, remove the variable and run
+  `./deploy.sh update`.
+- `/admin/logs` still tails squid's log, which stops growing; the gateway's
+  access log is in its own management UI (127.0.0.1:9090 on the host).
+
 ## What this does not do, on purpose
 
 **It does not take a backup before deploying.** The legacy `../scripts/deploy_app.sh` takes a `mariadb-dump` of both planes before pulling, which reads as a safety net and is not one: a dump left on the same host, without the connection registry (which holds the key the control plane's secrets are encrypted with) or any uploaded object, is not a backup of the install. What replaced it is the app's own nightly full backup (FR-95) plus `./deploy.sh backups` — see Backups below. A deploy does not trigger one, deliberately: the useful backup is last night's, taken from a quiet system, not one raced against the pull.
