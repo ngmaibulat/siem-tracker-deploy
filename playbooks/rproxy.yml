@@ -1,0 +1,533 @@
+---
+# ngm-rproxy on the host, beside the stack's nginx: installs it, sets it up once,
+# and upgrades it to the latest build on every later run.
+#
+#   ./deploy.sh rproxy           this playbook alone
+#   ./deploy.sh deploy | update  imports it, after the stack itself
+#
+# Only for hosts whose inventory line has `siem_rproxy_port`; every other host
+# leaves the play at once. See README.md, "ngm-rproxy beside nginx".
+#
+# What is done ONCE and never again: the passwords, the bootstrap file and the
+# proxy's configuration (listener, route, rule). After that the configuration
+# belongs to the proxy's admin UI, and a deploy must not put an old one back.
+# What every run does: the package, the schema, nginx's certificate if it changed.
+#
+# nginx, the app and the ngm-db service are not restarted by anything here.
+- name: ngm-rproxy beside nginx
+  hosts: siem_tracker
+  become: true
+  gather_facts: false
+  vars_files:
+      - vars.yml
+  vars:
+      siem_rproxy_conf: /etc/ngm-rproxy/ngm-rproxy.json
+      siem_rproxy_admin: "127.0.0.1:{{ siem_rproxy_admin_port | default(9091) }}"
+      siem_rproxy_cert: tracker
+      siem_rproxy_cert_mark: /etc/ngm-rproxy/siem-nginx-cert.sha256
+      siem_nginx_container: "{{ siem_compose_project }}-nginx"
+      siem_ngm_db_client: /opt/ngm-db/bin/mariadb
+
+  tasks:
+      - name: Only hosts with siem_rproxy_port
+        ansible.builtin.meta: end_host
+        when: siem_rproxy_port is not defined
+        tags: [always]
+
+      # --- before anything is changed -------------------------------------
+
+      - name: The inventory says what the proxy needs
+        ansible.builtin.assert:
+            that:
+                - siem_rproxy_src is defined
+                - siem_app_loopback_port is defined
+                - siem_db_backend_effective == 'ngm-db-host'
+            fail_msg: >-
+                siem_rproxy_port needs, on the same inventory line,
+                siem_rproxy_src (the ngm-reverse-proxy checkout on THIS machine),
+                siem_app_loopback_port, and siem_db_backend=ngm-db-host. See
+                README.md, "ngm-rproxy beside nginx".
+        tags: [deploy]
+
+      - name: Packages built on this machine
+        ansible.builtin.find:
+            paths: "{{ siem_rproxy_src | expanduser }}/out/pkg"
+            patterns: "ngm-rproxy_*_amd64.deb"
+        delegate_to: localhost
+        become: false
+        register: siem_rproxy_builds
+        tags: [deploy]
+
+      - name: There is one
+        ansible.builtin.assert:
+            that: siem_rproxy_builds.files | length > 0
+            fail_msg: >-
+                no ngm-rproxy_*_amd64.deb in {{ siem_rproxy_src }}/out/pkg.
+                Build it there with `make packages`.
+        tags: [deploy]
+
+      - name: The latest build
+        ansible.builtin.set_fact:
+            siem_rproxy_build: "{{ siem_rproxy_builds.files | sort(attribute='mtime') | last }}"
+        tags: [deploy]
+
+      - name: What is installed
+        ansible.builtin.command: dpkg-query -W -f '${db:Status-Status} ${Version}' ngm-rproxy
+        register: siem_rproxy_dpkg
+        changed_when: false
+        failed_when: false
+        check_mode: false
+        tags: [deploy]
+
+      - name: What will be deployed
+        ansible.builtin.set_fact:
+            # "installed 0.0.27-1"; "config-files …" after `apt remove` is not installed.
+            siem_rproxy_installed: >-
+                {{ siem_rproxy_dpkg.stdout.split()[1]
+                   if siem_rproxy_dpkg.stdout.startswith('installed ') else '' }}
+        tags: [deploy]
+
+      - name: Versions
+        ansible.builtin.debug:
+            msg:
+                - "installed: {{ siem_rproxy_installed or 'nothing' }}"
+                - "latest build: {{ siem_rproxy_build.path | basename }},
+                  {{ '%Y-%m-%d %H:%M' | strftime(siem_rproxy_build.mtime) }}"
+        tags: [deploy]
+
+      # Nearly every step below looks at what the one before it left behind, so a
+      # dry run past this point would report errors that a real run does not have.
+      - name: A dry run ends here
+        ansible.builtin.meta: end_host
+        when: ansible_check_mode
+        tags: [always]
+
+      - name: The app answers on the loopback port
+        ansible.builtin.uri:
+            url: "http://127.0.0.1:{{ siem_app_loopback_port }}/api/health"
+        register: siem_rproxy_app
+        until: siem_rproxy_app.status | default(-1) == 200
+        retries: 12
+        delay: 5
+        tags: [deploy]
+
+      - name: Is the proxy running
+        ansible.builtin.command: systemctl is-active ngm-rproxy
+        register: siem_rproxy_active
+        changed_when: false
+        failed_when: false
+        tags: [deploy]
+
+      # 8080 is the package's own listener on the loopback address.
+      - name: Ports in use
+        ansible.builtin.command: ss -ltnH
+        register: siem_rproxy_ports
+        changed_when: false
+        tags: [deploy]
+
+      - name: The proxy's ports are free
+        ansible.builtin.assert:
+            that: siem_rproxy_ports.stdout is not search(':' ~ item ~ '\s')
+            fail_msg: "port {{ item }} is taken on this host: ss -ltnp | grep :{{ item }}"
+        loop: ["{{ siem_rproxy_port }}", "{{ siem_rproxy_admin_port | default(9091) }}", "8080"]
+        when: siem_rproxy_active.stdout != 'active'
+        tags: [deploy]
+
+      # --- ngm-db ----------------------------------------------------------
+
+      - name: ngm-db is new enough (13.1.2-11)
+        ansible.builtin.shell: dpkg --compare-versions "$(dpkg-query -W -f '${Version}' ngm-db)" ge 13.1.2-11
+        changed_when: false
+        tags: [deploy]
+
+      - name: Plugins ngm-db has loaded
+        ansible.builtin.command:
+            cmd: "{{ siem_ngm_db_client }} -uroot -N"
+            stdin: "SELECT DISTINCT PLUGIN_LIBRARY FROM information_schema.PLUGINS WHERE PLUGIN_STATUS = 'ACTIVE' AND PLUGIN_LIBRARY IS NOT NULL;"
+        register: siem_rproxy_plugins
+        changed_when: false
+        tags: [deploy]
+
+      # Loaded at once, without a restart, and again at every later start. Both
+      # need plugin_maturity = experimental, which ngm-db says itself if missing.
+      - name: The engines for logs and statistics
+        ansible.builtin.command:
+            cmd: "{{ siem_ngm_db_client }} -uroot"
+            stdin: "INSTALL SONAME '{{ item }}';"
+        loop: [ha_logstore, ngm_timeseries]
+        when: (item ~ '.so') not in siem_rproxy_plugins.stdout_lines
+        changed_when: true
+        tags: [deploy]
+
+      # --- the package -----------------------------------------------------
+
+      - name: Tools for the setup
+        ansible.builtin.apt:
+            name: [curl, jq]
+            state: present
+            update_cache: true
+            cache_valid_time: 3600
+        tags: [deploy]
+
+      - name: A directory for the package
+        ansible.builtin.file:
+            path: /var/cache/siem-rproxy
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+        tags: [deploy]
+
+      - name: The package
+        ansible.builtin.copy:
+            src: "{{ siem_rproxy_build.path }}"
+            dest: /var/cache/siem-rproxy/ngm-rproxy.deb
+            owner: root
+            group: root
+            mode: "0644"
+        register: siem_rproxy_deb
+        tags: [deploy]
+
+      - name: Its version
+        ansible.builtin.command: dpkg-deb -f /var/cache/siem-rproxy/ngm-rproxy.deb Version
+        register: siem_rproxy_version
+        changed_when: false
+        tags: [deploy]
+
+      # An older program does not know a newer schema, and migrations are not
+      # undone. Also what happens when a build without a tag (0.0.N) follows a
+      # tagged one: apt would keep the old one and say nothing.
+      - name: It is not older than the installed one
+        ansible.builtin.command: >-
+            dpkg --compare-versions {{ siem_rproxy_version.stdout }} ge {{ siem_rproxy_installed }}
+        register: siem_rproxy_newer
+        changed_when: false
+        failed_when: siem_rproxy_newer.rc != 0
+        when: siem_rproxy_installed != ''
+        tags: [deploy]
+
+      - name: Same version, another file
+        ansible.builtin.debug:
+            msg: >-
+                NOT DEPLOYED: {{ siem_rproxy_build.path | basename }} differs from the
+                package copied last time, but {{ siem_rproxy_installed }} is already
+                installed. Versions count commits: commit in ngm-reverse-proxy,
+                `make packages`, and run this again.
+        when: siem_rproxy_deb.changed and siem_rproxy_version.stdout == siem_rproxy_installed
+        tags: [deploy]
+
+      # On a running proxy the package migrates the schema and restarts it:
+      # requests in flight get 30 s, new ones are refused until it is back.
+      - name: Install or upgrade ngm-rproxy
+        ansible.builtin.apt:
+            deb: /var/cache/siem-rproxy/ngm-rproxy.deb
+        when: siem_rproxy_version.stdout != siem_rproxy_installed
+        tags: [deploy]
+
+      # --- the bootstrap file and the database accounts --------------------
+      #
+      # The file is the one place the passwords are kept. It is written BEFORE
+      # the accounts are made, so a run that dies in between is finished by the
+      # next one: the accounts are then set to what the file says.
+
+      - name: The bootstrap file
+        ansible.builtin.slurp:
+            src: "{{ siem_rproxy_conf }}"
+        register: siem_rproxy_conf_now
+        no_log: true
+        tags: [deploy]
+
+      - name: Fill it in, with new passwords
+        ansible.builtin.copy:
+            content: >-
+                {{ siem_rproxy_conf_now.content | b64decode
+                   | replace('"ConnectionString": ""', '"ConnectionString": "' ~ socket ~ 'User ID=rproxy;Password=' ~ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) ~ '"')
+                   | replace('"MigrateConnectionString": ""', '"MigrateConnectionString": "' ~ socket ~ 'User ID=rproxy_migrate;Password=' ~ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) ~ '"')
+                   | replace('"Listen": "http://127.0.0.1:9090"', '"Listen": "http://' ~ siem_rproxy_admin ~ '"') }}
+            dest: "{{ siem_rproxy_conf }}"
+            owner: root
+            group: ngmrproxy
+            mode: "0640"
+        vars:
+            socket: "Server=/run/ngm-db/mariadb.sock;Protocol=Unix;Database=ngm_rproxy;"
+        when: "'\"ConnectionString\": \"\"' in (siem_rproxy_conf_now.content | b64decode)"
+        no_log: true
+        tags: [deploy]
+
+      - name: Read it again
+        ansible.builtin.slurp:
+            src: "{{ siem_rproxy_conf }}"
+        register: siem_rproxy_conf_now
+        no_log: true
+        tags: [deploy]
+
+      - name: The two accounts in it
+        ansible.builtin.set_fact:
+            siem_rproxy_accounts: >-
+                {{ siem_rproxy_conf_now.content | b64decode
+                   | regex_findall('ConnectionString": "Server=/run/ngm-db/mariadb\.sock;[^"]*User ID=(rproxy|rproxy_migrate);Password=([A-Za-z0-9]+)"') }}
+        no_log: true
+        tags: [deploy]
+
+      - name: Both are there
+        ansible.builtin.assert:
+            that: siem_rproxy_accounts | map('first') | sort == ['rproxy', 'rproxy_migrate']
+            fail_msg: >-
+                {{ siem_rproxy_conf }} on the host was written by hand in a form this
+                playbook does not know. It expects ConnectionString and
+                MigrateConnectionString over /run/ngm-db/mariadb.sock, ending in
+                "User ID=rproxy;Password=…" and "User ID=rproxy_migrate;Password=…",
+                with letters and digits in the passwords.
+        tags: [deploy]
+
+      - name: Do they work
+        ansible.builtin.command: "{{ siem_ngm_db_client }} --no-defaults -S /run/ngm-db/mariadb.sock -u{{ item.0 }} -e 'SELECT 1' ngm_rproxy"
+        environment:
+            MYSQL_PWD: "{{ item.1 }}"
+        loop: "{{ siem_rproxy_accounts }}"
+        register: siem_rproxy_logins
+        changed_when: false
+        failed_when: false
+        no_log: true
+        tags: [deploy]
+
+      # On stdin, so the passwords are in no process list. The proxy itself may
+      # only read and write rows; only `migrate` may create tables.
+      - name: The database and its accounts
+        ansible.builtin.command:
+            cmd: "{{ siem_ngm_db_client }} -uroot"
+            stdin: |
+                CREATE DATABASE IF NOT EXISTS ngm_rproxy CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+                {% for name, password in siem_rproxy_accounts %}
+                CREATE USER IF NOT EXISTS '{{ name }}'@'localhost';
+                ALTER USER '{{ name }}'@'localhost' IDENTIFIED BY '{{ password }}';
+                {% endfor %}
+                GRANT SELECT, INSERT, UPDATE, DELETE ON ngm_rproxy.* TO 'rproxy'@'localhost';
+                GRANT ALL PRIVILEGES ON ngm_rproxy.* TO 'rproxy_migrate'@'localhost';
+        when: siem_rproxy_logins.results | map(attribute='rc') | select('ne', 0) | list | length > 0
+        changed_when: true
+        no_log: true
+        tags: [deploy]
+
+      # Also after an upgrade, where the package has done it already: if it could
+      # not, it keeps the old program running and only prints that. This fails.
+      - name: The tables
+        ansible.builtin.command: runuser -u ngmrproxy -- ngm-rproxy migrate
+        register: siem_rproxy_migrate
+        changed_when: "'applied ' in siem_rproxy_migrate.stdout"
+        tags: [deploy]
+
+      # --- nginx's certificate ---------------------------------------------
+      #
+      # The app renews it for nginx only. Every run compares, so a renewal
+      # reaches the proxy with the next deploy, and not before.
+
+      - name: A private directory for the certificate
+        ansible.builtin.tempfile:
+            state: directory
+            prefix: siem-rproxy.
+        register: siem_rproxy_tmp
+        changed_when: false
+        tags: [deploy]
+
+      - name: Certificate and configuration from nginx
+        tags: [deploy]
+        block:
+            - name: nginx's files
+              ansible.builtin.command: docker cp {{ siem_nginx_container }}:/etc/nginx/{{ item }} {{ siem_rproxy_tmp.path }}/
+              loop: [conf.d/app.conf, certs/cert.pem, certs/key.pem]
+              changed_when: false
+
+            - name: The certificate's checksum
+              ansible.builtin.stat:
+                  path: "{{ siem_rproxy_tmp.path }}/cert.pem"
+                  checksum_algorithm: sha256
+              register: siem_rproxy_cert_new
+
+            - name: The checksum of the one imported last
+              ansible.builtin.command: cat {{ siem_rproxy_cert_mark }}
+              register: siem_rproxy_cert_old
+              changed_when: false
+              failed_when: false
+
+            - name: The proxy's certificates
+              ansible.builtin.command: ngm-rproxy cert list
+              register: siem_rproxy_certs
+              changed_when: false
+
+            - name: Import the certificate
+              ansible.builtin.command: >-
+                  ngm-rproxy cert import {{ siem_rproxy_cert }}
+                  --pem {{ siem_rproxy_tmp.path }}/cert.pem
+                  --key {{ siem_rproxy_tmp.path }}/key.pem --default
+                  {{ '--allow-untrusted' if siem_rproxy_allow_untrusted | default(false) | bool else '' }}
+              register: siem_rproxy_import
+              when: >-
+                  siem_rproxy_cert_old.stdout != siem_rproxy_cert_new.stat.checksum
+                  or siem_rproxy_certs.stdout is not search('(?m)^' ~ siem_rproxy_cert ~ '\s')
+              changed_when: true
+
+            - name: Remember which one it was
+              ansible.builtin.copy:
+                  content: "{{ siem_rproxy_cert_new.stat.checksum }}\n"
+                  dest: "{{ siem_rproxy_cert_mark }}"
+                  owner: root
+                  group: root
+                  mode: "0644"
+              when: siem_rproxy_import is changed
+
+            # --- listener, route and rule: only into an empty proxy -------
+
+            - name: The proxy's configuration
+              ansible.builtin.command: ngm-rproxy ctl --direct export
+              register: siem_rproxy_config
+              changed_when: false
+
+            - name: First configuration, from nginx's
+              when: >-
+                  (siem_rproxy_config.stdout | from_json).routes | default([], true) | length == 0
+                  and (siem_rproxy_config.stdout | from_json).listeners | default([], true) | length == 0
+              block:
+                  - name: Translate nginx's file
+                    ansible.builtin.script:
+                        cmd: >-
+                            {{ siem_rproxy_src | expanduser }}/deploy/tracker/make-config.sh
+                            app.conf config.json {{ siem_rproxy_port }}
+                            http://127.0.0.1:{{ siem_app_loopback_port }}
+                        chdir: "{{ siem_rproxy_tmp.path }}"
+                    register: siem_rproxy_translated
+
+                  - name: What it says
+                    ansible.builtin.debug:
+                        var: siem_rproxy_translated.stdout_lines
+
+                  - name: Put it in force
+                    ansible.builtin.command: >-
+                        ngm-rproxy ctl --direct apply {{ siem_rproxy_tmp.path }}/config.json
+                        "Tracker on port {{ siem_rproxy_port }}"
+                    changed_when: true
+        always:
+            - name: Remove the certificate's private key
+              ansible.builtin.file:
+                  path: "{{ siem_rproxy_tmp.path }}"
+                  state: absent
+              changed_when: false
+
+      # --- running, and the current program ----------------------------------
+
+      - name: ngm-rproxy is running
+        ansible.builtin.systemd_service:
+            name: ngm-rproxy
+            state: started
+            enabled: true
+            daemon_reload: true
+        tags: [deploy]
+
+      # The file of the old program is gone after an upgrade. A process that
+      # still runs from it means the package could not migrate at the time; the
+      # task above has done so since.
+      - name: Which program it runs
+        ansible.builtin.shell: readlink "/proc/$(systemctl show -p MainPID --value ngm-rproxy)/exe"
+        register: siem_rproxy_exe
+        changed_when: false
+        tags: [deploy]
+
+      - name: Restart it into the new program
+        ansible.builtin.systemd_service:
+            name: ngm-rproxy
+            state: restarted
+        when: "'(deleted)' in siem_rproxy_exe.stdout"
+        tags: [deploy]
+
+      # --- does it work ----------------------------------------------------
+      #
+      # From the host itself, so before the firewall is opened.
+
+      - name: The proxy is ready
+        ansible.builtin.uri:
+            url: "http://{{ siem_rproxy_admin }}/readyz"
+        register: siem_rproxy_ready
+        until: siem_rproxy_ready.status | default(-1) == 200
+        retries: 24
+        delay: 5
+        tags: [verify]
+
+      - name: The configuration it serves
+        ansible.builtin.command: ngm-rproxy ctl --direct export
+        register: siem_rproxy_config
+        changed_when: false
+        tags: [verify]
+
+      - name: The name Tracker is served under
+        ansible.builtin.set_fact:
+            siem_rproxy_host: >-
+                {{ (siem_rproxy_config.stdout | from_json).routes
+                   | map(attribute='match') | selectattr('hosts', 'defined') | map(attribute='hosts')
+                   | select | flatten | reject('equalto', 'localhost') | reject('search', '[*]')
+                   | first | default(inventory_hostname) }}
+        tags: [verify]
+
+      # 403 for /api/scheduler/: the app trusts whoever reaches that path, and
+      # nginx refuses it too. The last one is nginx, still doing what it did.
+      - name: Answers as expected
+        ansible.builtin.command: >-
+            curl -ks -o /dev/null -m 20 -w '%{http_code}'
+            --resolve {{ siem_rproxy_host }}:{{ item.port }}:127.0.0.1
+            https://{{ siem_rproxy_host }}:{{ item.port }}{{ item.path }}
+        loop:
+            - { port: "{{ siem_rproxy_port }}", path: /api/health, code: "200" }
+            - { port: "{{ siem_rproxy_port }}", path: /api/scheduler/x, code: "403" }
+            - { port: 443, path: /api/health, code: "200" }
+        loop_control:
+            label: "{{ item.port }}{{ item.path }} → {{ item.code }}"
+        register: siem_rproxy_answer
+        until: siem_rproxy_answer.stdout == item.code
+        retries: 12
+        delay: 5
+        changed_when: false
+        tags: [verify]
+
+      # --- the firewall, last ------------------------------------------------
+
+      - name: Is ufw on
+        ansible.builtin.command: ufw status
+        register: siem_rproxy_ufw
+        changed_when: false
+        failed_when: false
+        tags: [deploy]
+
+      - name: Let them in
+        ansible.builtin.command: ufw allow proto tcp from {{ item }} to any port {{ siem_rproxy_port }}
+        loop: "{{ siem_rproxy_allow_from | default('', true) | split(',') | map('trim') | select | list }}"
+        register: siem_rproxy_ufw_rule
+        changed_when: "'added' in siem_rproxy_ufw_rule.stdout"
+        when: "'Status: active' in siem_rproxy_ufw.stdout"
+        tags: [deploy]
+
+      # What is in force, not what was asked for: a rule made by hand counts too.
+      - name: Rules for the port
+        ansible.builtin.shell: ufw status | grep -E '^{{ siem_rproxy_port }}(/tcp)? '
+        register: siem_rproxy_rules
+        changed_when: false
+        failed_when: false
+        tags: [verify]
+
+      # --- what is left for a person -----------------------------------------
+
+      - name: Has the proxy an administrator yet
+        ansible.builtin.stat:
+            path: /var/lib/ngm-rproxy/setup-token
+        register: siem_rproxy_token
+        tags: [verify]
+
+      - name: Next
+        ansible.builtin.debug:
+            msg:
+                - "Tracker through ngm-rproxy: https://{{ siem_rproxy_host }}:{{ siem_rproxy_port }}/"
+                - "Firewall (ufw): {{ siem_rproxy_rules.stdout_lines | map('regex_replace', ' +', ' ') | map('trim') | join('; ')
+                  or 'no rule for port ' ~ siem_rproxy_port ~ '; siem_rproxy_allow_from sets one' }}"
+                - "{{ 'No administrator yet. ssh -L 9091:' ~ siem_rproxy_admin ~ ' ' ~ inventory_hostname
+                  ~ ', open http://127.0.0.1:9091 and enter the token from /var/lib/ngm-rproxy/setup-token (on the host).'
+                  if siem_rproxy_token.stat.exists else 'Administrator: set up.' }}"
+                - "BACK UP /etc/ngm-rproxy/kek, apart from the database: without it the certificate keys there cannot be read."
+        tags: [verify]

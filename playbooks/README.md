@@ -20,7 +20,8 @@ That is the whole first deploy. Then open the host in a browser and run the Init
 | `deploy.sh` | The entry point. Every ansible call for this stack lives here. |
 | `baseline.yml` | Host hygiene: packages, unattended upgrades, time, locale, prompt. Knows nothing about the tracker. |
 | `deploy.yml` | The stack: Docker, the lab tree, `.env`, `docker compose up`, and a readiness check. |
-| `vars.yml` | Every variable both playbooks read. Tracked, and deliberately holds no secrets. |
+| `rproxy.yml` | `ngm-rproxy` on the host, only where `siem_rproxy_port` is set. `deploy.yml` imports it at its end. |
+| `vars.yml` | Every variable the playbooks read. Tracked, and deliberately holds no secrets. |
 | `templates/env.j2` | The stack's `.env`, written at mode 0600 on the target. |
 | `inventory.example.txt` | Tracked template. Copy to `inventory.txt`. |
 | `inventory.txt` | Your real inventory. **Gitignored** — this repo is public. |
@@ -34,6 +35,7 @@ That is the whole first deploy. Then open the host in a browser and run the Init
 ./deploy.sh baseline        # host hygiene only
 ./deploy.sh deploy          # the stack only, including the Docker install
 ./deploy.sh update          # the fast path: pull and restart  (= --tags deploy,verify)
+./deploy.sh rproxy          # only ngm-rproxy on the host: install or upgrade
 ./deploy.sh check           # dry run of both (--check --diff)
 ```
 
@@ -312,6 +314,63 @@ it belongs in the inventory and not in `vars.yml`.
 - `/admin/logs` still tails squid's log, which stops growing; the gateway's
   access log is in its own management UI (127.0.0.1:9090 on the host).
 
+## ngm-rproxy beside nginx
+
+`rproxy.yml` runs `ngm-rproxy` as a service of the host and serves the same app
+on a port of its own, while the stack's nginx keeps 80 and 443. It needs ngm-db
+on the host (above, 13.1.2-11 or newer) with `plugin_maturity = experimental`.
+Build the package first, in the ngm-reverse-proxy checkout on this machine:
+`make packages`. Then add to the host's line in `inventory.txt`:
+
+```
+siem_app_loopback_port=3000 siem_rproxy_port=444 siem_rproxy_src=~/projects/ngm-reverse-proxy
+```
+
+| Variable | |
+|---|---|
+| `siem_app_loopback_port` | Publishes the app on `127.0.0.1` of the host (`docker-compose.rproxy.yml`), where the proxy reaches it. Docker would otherwise keep it inside its network. |
+| `siem_rproxy_port` | HTTPS port of the proxy, and the switch: a host without it has no proxy. |
+| `siem_rproxy_src` | The checkout. The newest `out/pkg/ngm-rproxy_*_amd64.deb` is deployed; nothing is built. |
+| `siem_rproxy_allow_from` | Optional: addresses that ufw lets in, with commas (`192.0.2.0/24,198.51.100.7`), or `any`. Unset: the firewall is left alone. Removing one here does not remove its rule. |
+| `siem_rproxy_admin_port` | Optional, default 9091 (ngm-webgateway has 9090). Only on `127.0.0.1`. |
+| `siem_rproxy_allow_untrusted` | Optional: accept a certificate that is self-signed or from a private CA. |
+
+The first time, the app has to get its loopback port before the proxy:
+
+```bash
+./deploy.sh update      # the stack, then the proxy
+```
+
+After that, `deploy` and `update` bring the proxy to the latest build too, after
+the stack. `./deploy.sh rproxy` does only the proxy and leaves the app alone.
+
+**Once**, on an empty proxy: two ngm-db plugins, the database `ngm_rproxy` with
+two accounts (random passwords, kept only in `/etc/ngm-rproxy/ngm-rproxy.json` on
+the host), and the configuration translated from nginx's own file. It is never
+written again: from then on it belongs to the proxy's admin UI. Changing
+`siem_rproxy_port` or `siem_app_loopback_port` later has to be done there as well.
+
+**Every run**: the package if the build is newer, the schema, and nginx's
+certificate if it changed. **The app renews the certificate for nginx only**, so
+run `./deploy.sh rproxy` after a renewal, or 444 will serve the old one until it
+expires.
+
+- An upgrade restarts the proxy: requests in flight get 30 seconds, new ones are
+  refused until it is back. nginx is not affected.
+- Versions count commits (`0.0.27`). A package built again from the same commit
+  has the same version and is not installed; the run says so. An older build is
+  refused, because the database schema does not go back.
+- Every run ends with checks from the host: 200 through the proxy, 403 for
+  `/api/scheduler/`, and 200 through nginx. If one fails, so does the run.
+- The proxy accepts connections as soon as it starts. If ufw already allows the
+  port, it is reachable before these checks are done.
+- By hand, once: create the administrator (the run prints how) and back up
+  `/etc/ngm-rproxy/kek`.
+- `./deploy.sh check` shows the installed version and the build that would be
+  deployed, and no more.
+- To go back: `systemctl disable --now ngm-rproxy` on the host, and take the
+  variables out of the inventory.
+
 ## What this does not do, on purpose
 
 **It does not take a backup before deploying.** The legacy `../scripts/deploy_app.sh` takes a `mariadb-dump` of both planes before pulling, which reads as a safety net and is not one: a dump left on the same host, without the connection registry (which holds the key the control plane's secrets are encrypted with) or any uploaded object, is not a backup of the install. What replaced it is the app's own nightly full backup (FR-95) plus `./deploy.sh backups` — see Backups below. A deploy does not trigger one, deliberately: the useful backup is last night's, taken from a quiet system, not one raced against the pull.
@@ -320,7 +379,7 @@ it belongs in the inventory and not in `vars.yml`.
 
 **It does not configure the application.** No admin account, no app URL, no SMTP server, no TLS certificate, no forecast target date. All of those live in the database and the connection registry, written by the Initial Configuration Wizard on first boot and edited under `/admin` afterwards. A second place to set them would be a second source of truth.
 
-**It does not manage a firewall, harden SSH, or cap journald.** And it does not deploy the other labs — those are workstation QA environments for poking at MariaDB replication topologies, and a host can run exactly one stack anyway.
+**It does not manage a firewall, harden SSH, or cap journald.** One exception: `siem_rproxy_allow_from`, above. And it does not deploy the other labs — those are workstation QA environments for poking at MariaDB replication topologies, and a host can run exactly one stack anyway.
 
 ## Things worth knowing before you debug it
 

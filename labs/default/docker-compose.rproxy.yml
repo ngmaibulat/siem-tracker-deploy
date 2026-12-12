@@ -1,0 +1,11 @@
+# The app on the loopback address of the host, for a reverse proxy that runs
+# there as a service (ngm-rproxy). nginx keeps 80 and 443. The playbook adds
+# this file when `siem_app_loopback_port` is set
+# (playbooks/README.md, "ngm-rproxy beside nginx").
+#
+# 127.0.0.1 on purpose: on any other address the app could be reached around
+# the proxy, and Docker's published ports bypass ufw.
+services:
+  app:
+    ports:
+      - "127.0.0.1:${APP_LOOPBACK_PORT:-3000}:3000"

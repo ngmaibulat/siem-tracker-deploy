@@ -17,6 +17,8 @@ stages:
   baseline   host hygiene only: packages, time, locale, prompt
   deploy     deploy or update the stack, including Docker itself
   update     the fast path: pull and restart, skip the Docker install
+  rproxy     only ngm-rproxy on the host: install it, or upgrade to the latest build
+             (deploy and update do this too, after the stack)
   backups    fetch the host's full backup archives into ../backups/<host>/
   check      dry run of both playbooks (--check --diff)
 
@@ -53,7 +55,7 @@ require() {
 STAGE=all
 if [ $# -gt 0 ]; then
     case "$1" in
-        all | baseline | deploy | update | backups | check)
+        all | baseline | deploy | update | rproxy | backups | check)
             STAGE=$1
             shift
             ;;
@@ -95,6 +97,7 @@ case "$STAGE" in
     baseline) run baseline.yml "$@" ;;
     deploy) run deploy.yml "$@" ;;
     update) run deploy.yml --tags deploy,verify "$@" ;;
+    rproxy) run rproxy.yml "$@" ;;
     # Deliberately NOT part of `all`: fetching copies credentials onto this
     # machine, which should be something you asked for, not something a deploy
     # does on the way past.

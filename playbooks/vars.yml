@@ -60,7 +60,8 @@ siem_compose_files: >-
        + (['docker-compose.ngm-db.yml'] if siem_db_backend_effective == 'ngm-db-host' else [])
        + (['docker-compose.no-redis.yml'] if siem_cache_driver | default('') in ['memstore', 'none'] else [])
        + (['docker-compose.no-meilisearch.yml'] if siem_search_driver | default('') in ['searchstore', 'none'] else [])
-       + (['docker-compose.no-squid.yml'] if siem_egress_proxy is defined else []) }}
+       + (['docker-compose.no-squid.yml'] if siem_egress_proxy is defined else [])
+       + (['docker-compose.rproxy.yml'] if siem_app_loopback_port is defined else []) }}
 
 # --- the stack's .env ------------------------------------------------------
 #

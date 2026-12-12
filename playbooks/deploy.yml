@@ -534,3 +534,8 @@
                 - "its own schema at startup, before serving traffic. Nothing"
                 - "else to do."
         tags: [verify]
+
+# The reverse proxy on the host, for hosts that have `siem_rproxy_port`. Last, so
+# that a problem with it cannot keep the stack from being deployed.
+- name: ngm-rproxy
+  ansible.builtin.import_playbook: rproxy.yml
