@@ -459,6 +459,37 @@
             or siem_tls_health.status >= 500)
         tags: [verify]
 
+      # Every release moves `latest`, and Docker keeps the image it used to point
+      # at, untagged, forever: prod reached 97% full on ~53 GB of them
+      # (2026-12-12). Here rather than right after `up`, so a deploy that failed
+      # a check above stops first and leaves the previous image on the host.
+      #
+      # Never `-a`: that also takes TAGGED images no container is using, such as
+      # a version somebody pulled by hand for a rollback. Plain `prune` removes
+      # only untagged images, and never one a container (even a stopped one)
+      # uses. It is host-wide, not limited to this stack's images. Volumes are
+      # not touched.
+      #
+      # Tagged `deploy`, not `verify`: a --tags verify run must change nothing.
+      - name: Remove the untagged images earlier releases left behind
+        ansible.builtin.command: docker image prune --force
+        register: siem_image_prune
+        changed_when: "'Total reclaimed space: 0B' not in siem_image_prune.stdout"
+        # Housekeeping: the deploy has already succeeded by now. The next task
+        # prints the error instead.
+        failed_when: false
+        tags: [deploy]
+
+      - name: Space freed by the image cleanup
+        ansible.builtin.debug:
+            msg: >-
+                {{ siem_image_prune.stdout_lines | last
+                if siem_image_prune.rc == 0 and siem_image_prune.stdout_lines
+                else 'Image cleanup FAILED, the disk will keep filling: '
+                ~ (siem_image_prune.stderr | default(siem_image_prune.msg, true)) }}
+        when: not (siem_image_prune.skipped | default(false))
+        tags: [deploy]
+
       # Worth calling out because schema changes ride along with the image and
       # environment changes do NOT — see ../upgrade.md. A run that also moved the
       # compose file is the run where a new or changed variable landed, and the

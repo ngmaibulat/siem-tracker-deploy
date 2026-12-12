@@ -71,6 +71,8 @@ ansible-playbook baseline.yml
 
 Deploy and update are the same run; `update` only skips the Docker install. There is no migrate step to sequence: the compose file hardcodes `ngmaibulat/usiem-tracker:latest`, and the app applies its own pending schema migrations at every start (FR-47, advisory-lock protected) *before* it serves traffic. `pull: always` on the one compose task is the entire update mechanism.
 
+Once the checks pass, the run ends with `docker image prune --force`: each release leaves the previous `latest` on the host as an untagged image, and without this they fill the disk. Only untagged images that no container uses are removed; tagged images and volumes are kept. A failed cleanup is reported but does not fail the deploy.
+
 Rolling the image back is a registry operation, not a playbook one — re-point `latest` at a previous tag (`docker buildx imagetools create -t ...:latest ...:<tag>`), then `./deploy.sh update`. **Rolling the image back does not roll migrations back.**
 
 ## Secrets
