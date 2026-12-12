@@ -248,6 +248,11 @@ services:
       # `memstore` is ngm-db's own engine and needs ngm-db with ha_memstore
       # loaded; REDIS_URL is then ignored. Changing it signs everyone out once.
       CACHE_DRIVER: ${CACHE_DRIVER:-}
+      # Full-text search server (app FR-185): meilisearch | searchstore | none.
+      # Blank = meilisearch, because MEILI_URL is set. `searchstore` is ngm-db's
+      # own engine and needs ngm-db with ha_searchstore loaded; MEILI_* is then
+      # ignored. A change rebuilds the index in the background.
+      SEARCH_DRIVER: ${SEARCH_DRIVER:-}
       # No mail env var of any kind: mail configuration lives in the DB
       # (SmtpServer rows). The Initial Configuration Wizard sets up an
       # API-transport server (endpoint + token + sender); direct SMTP is added

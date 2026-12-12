@@ -1,0 +1,9 @@
+# The stack without its meilisearch container, for a host whose search lives
+# elsewhere. The playbook adds this file when `siem_search_driver` is
+# `searchstore` or `none` (playbooks/README.md, "Search in ngm-db").
+#
+# A profile, so `up` does not start the service. It does not stop a container
+# that is already running, and the meili_data volume is kept.
+services:
+  meilisearch:
+    profiles: ["meilisearch"]

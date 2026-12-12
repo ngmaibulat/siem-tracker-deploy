@@ -195,6 +195,49 @@ Back to Redis: remove `siem_cache_driver`, `./deploy.sh update`, which starts
 0.4.140** also needs `docker exec siem-source-tracker-redis redis-cli FLUSHDB`
 first, or sessions revoked in the meantime come back to life.
 
+### Search in ngm-db (app FR-185)
+
+Full-text search runs in the `meilisearch` container unless told otherwise.
+ngm-db's SEARCHSTORE engine can do it instead (ngm-db 13.1.2-12 or newer, app
+0.4.142 or newer). Three steps:
+
+1. On the host, load the engine into the running server. No restart is needed
+   when `plugin_maturity = experimental` is already set (it is once MEMSTORE is
+   configured as above), and `mysql.plugin` loads it again at every later start:
+
+   ```sql
+   INSTALL SONAME 'ha_searchstore';
+   SET GLOBAL searchstore_flush_log = 2;
+   ```
+
+   To keep the second setting after a restart, add
+   `loose_searchstore_flush_log = 2` to `/etc/ngm-db/conf.d/50-tracker-engines.cnf`.
+   Do not also add `plugin_load_add`: one of the two ways is enough.
+
+2. The app account needs rights on its index database. An account with
+   `ALL PRIVILEGES ON *.*` already has them; otherwise (`_` is a wildcard, hence `\_`):
+
+   ```sql
+   GRANT ALL PRIVILEGES ON `siem\_source\_tracker\_search`.* TO 'siem'@'172.18.%';
+   ```
+
+3. On the host's line in `inventory.txt`, `siem_search_driver=searchstore`, then
+   `./deploy.sh update`. Like `siem_db_backend`, it has no default in `vars.yml`.
+
+The app builds the index itself; until it is ready, search is a substring match
+in the database. `/admin/search` shows the driver, the state and any missing
+grant. The engine is marked experimental; if it crashes, the whole database
+restarts with it.
+
+With `searchstore` (or `none`) the deploy no longer starts the `meilisearch`
+container (`docker-compose.no-meilisearch.yml`), but it does not stop a running
+one: once the switch looks good, `docker stop siem-source-tracker-meilisearch`.
+
+Back to Meilisearch: remove `siem_search_driver`, `./deploy.sh update`, which
+starts `meilisearch` again on its old volume; the app rebuilds the index there.
+To unload the engine as well, only after that: drop the
+`siem_source_tracker_search` database, then `UNINSTALL SONAME 'ha_searchstore'`.
+
 ### Upgrading the ngm-db package
 
 By hand, like the install: copy the `.deb`s (from the ngm-db repo's `dist/`) to
